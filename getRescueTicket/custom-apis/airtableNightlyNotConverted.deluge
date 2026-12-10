@@ -1,0 +1,55 @@
+string airtableNightlyNotConverted()
+{
+	/* airtableNightlyNotConverted - 2026-12-07, Amith (5/12): "there is no way to send NOT CONVERTED cases to
+	   airtable because they cannot be approved ... send all not converted cases to airtable together at night
+	   1am in a single API. will give you a new Base ID and table name for this api".
+
+	   Run it from a daily Schedule at 1:01 AM. It picks every ticket the agents CLOSED as "Not Converted"
+	   (Agent_Closure_Time up to 1:00 AM today, on or after NC_SYNC_FROM) that has not been sent yet
+	   (Airtable_Record_ID blank), and hands them ALL in one call to the existing airtableSyncClosedTickets
+	   function with the "NC:" prefix. That sends them, in batches of 10 (Airtable's limit), to the Not
+	   Converted base/table set in airtableSyncClosedTickets (NC_BASE / NC_TABLE) - same columns, same
+	   column-safety rules - and writes Airtable_Record_ID back, so a ticket is never sent twice.
+
+	   Nothing else is changed: approved tickets still go to the main table from Vendor Accounting.
+
+	   HOW TO TEST (Deluge editor, Execute - remember Execute runs on the DEVELOPMENT environment's data):
+	     set DRY_RUN = "yes", Save, Execute  -> shows what would be sent, sends nothing
+	     set DRY_RUN = "no" for the schedule. */
+	DRY_RUN = "no";
+	// Not Converted tickets closed BEFORE this are not sent. Format dd-MMM-yyyy HH:mm:ss.
+	// 2026-12-07 Amith: older cases "not needed .. old data will be deleted" - only cases from this date on.
+	NC_SYNC_FROM = "07-Dec-2026 00:00:00";
+	MAX_PER_RUN = 200;
+	result = Map();
+	try
+	{
+		cutoffText = zoho.currentdate.toString("dd-MMM-yyyy") + " 01:00:00";
+		cutoff = cutoffText.toDateTime();
+		fromDt = NC_SYNC_FROM.toDateTime();
+		ncIds = List();
+		for each nc in Create_Case[Closure_Status == "Not Converted" && Agent_Closure_Time != null && Agent_Closure_Time >= fromDt && Agent_Closure_Time <= cutoff && (Airtable_Record_ID == null || Airtable_Record_ID == "")] sort by Agent_Closure_Time
+		{
+			if(ncIds.size() < MAX_PER_RUN)
+			{
+				ncIds.add(nc.ID.toString());
+			}
+		}
+		info "airtableNightlyNotConverted - " + ncIds.size() + " Not Converted ticket(s) to send (closed " + NC_SYNC_FROM + " to " + cutoff + ")";
+		if(ncIds.size() == 0)
+		{
+			result.put("code","SUCCESS");
+			result.put("sent",0);
+			result.put("message","No Not Converted tickets to send tonight.");
+			return result.toString();
+		}
+		return thisapp.airtableSyncClosedTickets("NC:" + ncIds.toString(","),DRY_RUN);
+	}
+	catch (ncErr)
+	{
+		info "airtableNightlyNotConverted - ERROR " + ncErr.toString();
+		result.put("code","ERROR");
+		result.put("message",ncErr.toString());
+	}
+	return result.toString();
+}

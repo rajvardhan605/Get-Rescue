@@ -1,0 +1,53 @@
+string airtableSendApproved(string ticketIds)
+{
+	/* airtableSendApproved - 2026-12-01, Amith: "Dont wait for 1AM to pass it. We will pass it when the
+	   Approve button is clicked, along with approval." The nightly schedule is switched OFF.
+
+	   Called by the agent app (Vendor Accounting) right AFTER an Operations approval has been saved, with
+	   the approved ticket IDs. The approval itself is already saved and is never undone by anything here.
+
+	   ticketIds = Create_Case record IDs, comma separated.
+
+	   This wrapper exists so the Custom API can ONLY ever send the tickets it is given: an empty or missing
+	   ticketIds is refused, so a mis-registered parameter can never turn into a full sync of every closed
+	   ticket. The real work (columns, batching, updating a row that already exists) is the existing
+	   airtableSyncClosedTickets function - nothing is duplicated here.
+
+	   Custom API setup in Zoho: name airtableSendApproved, method POST, user authentication (agents /
+	   portal), parameter "ticketIds" (string) registered, response = this function's return value.
+	   Reply: the sync's own JSON (code, sent, updated, failed, sent_ids, failed_ids, errors, ...). */
+	result = Map();
+	ids = ifnull(ticketIds,"").trim();
+	if(ids == "")
+	{
+		result.put("code","ERROR");
+		result.put("message","No ticket IDs were received, so nothing was sent to Airtable. Check that the ticketIds parameter is registered on the airtableSendApproved Custom API.");
+		return result.toString();
+	}
+	cleanList = List();
+	parts = ids.toList(",");
+	for each part in parts
+	{
+		p = part.trim();
+		if(p != "")
+		{
+			digits = p.replaceAll("[^0-9]","");
+			if(digits == p)
+			{
+				cleanList.add(p);
+			}
+			else
+			{
+				info "airtableSendApproved - ignored a value that is not a record ID: " + p;
+			}
+		}
+	}
+	if(cleanList.size() == 0)
+	{
+		result.put("code","ERROR");
+		result.put("message","None of the values received was a ticket record ID, so nothing was sent to Airtable.");
+		return result.toString();
+	}
+	info "airtableSendApproved - sending " + cleanList.size() + " approved ticket(s): " + cleanList.toString(",");
+	return thisapp.airtableSyncClosedTickets(cleanList.toString(","),"no");
+}

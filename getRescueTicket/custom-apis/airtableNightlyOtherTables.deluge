@@ -1,0 +1,825 @@
+string airtableNightlyOtherTables()
+{
+	/* airtableNightlyOtherTables - 2026-12-08, Task Tracker #22 / #23 / #24 (Amith): send CALL LOGS, the
+	   REJECT REPORT (vendor invites: accepted / rejected / timed out) and ATTENDANCE to Airtable every night
+	   at 1 AM, into the base "ZOHO - OTHER TABLES" (tables and columns created by Amith on 2026-12-08).
+
+	   NEW and SEPARATE: no existing function, form, report or widget is changed. Nothing is written back
+	   to Zoho - this only READS Call_Log, Invites (+ Task_Rejections for a missing reason/time) and
+	   Attendance, and sends rows to Airtable.
+
+	   NO DUPLICATES. Rows are sent with Airtable's "upsert": a row whose key already exists in the table
+	   is UPDATED, otherwise it is created. Keys:
+	     CALL LOGS     -> UCID   (a call with no UCID, e.g. a failed dial, uses "ZOHO-<record id>")
+	     REJECT REPORT -> RSID + VENDOR_NAME (one row per vendor/technician per case, latest state)
+	     ATTENDANCE    -> ENTRY_ID (the Zoho record id)
+	   So running it twice, or with a longer look-back, never creates a second row.
+
+	   WHICH RECORDS. Records ADDED on or after SYNC_FROM and changed (Modified_Time) in the LOOKBACK_HOURS
+	   before 1:00 AM today. 25 hours = yesterday's records plus a 1-hour overlap (a call or invite that
+	   changed just before 1 AM is sent again the next night with its final state). A night missed (Zoho
+	   down, schedule off): set LOOKBACK_HOURS to 72 (or more) for ONE run, then back to 25.
+	   LOOKBACK_HOURS = 0 sends everything since SYNC_FROM.
+
+	   SCHEDULE: called from the existing "Airtable Nightly Sync" schedule (1:01 AM), after the Not
+	   Converted line, in its own try/catch - no new schedule needed.
+
+	   HOW TO TEST (Deluge editor -> Execute runs on the DEVELOPMENT environment's data):
+	     DRY_RUN = "yes", Save, Execute -> shows how many rows per table and the first 2 rows of each; sends nothing
+	     DRY_RUN = "no" for the schedule.
+
+	   The Airtable token is a password: paste the SAME token used in airtableSyncClosedTickets below, IN ZOHO
+	   ONLY - never into this file in the project folder, a widget or a message. */
+	AT_TOKEN = "PASTE_AIRTABLE_TOKEN_HERE_IN_ZOHO_ONLY";
+	AT_BASE = "appu4StE20aJgNtzb";
+	DRY_RUN = "no";
+	// Records added BEFORE this are never sent. Format dd-MMM-yyyy HH:mm:ss.
+	SYNC_FROM = "08-Dec-2026 00:00:00";
+	LOOKBACK_HOURS = 25;
+	MAX_ROWS_PER_TABLE = 1000;
+	// "yes" / "no" per table - a table can be switched off without touching the others
+	SEND_CALL_LOGS = "yes";
+	SEND_REJECT_REPORT = "yes";
+	SEND_ATTENDANCE = "yes";
+	CALL_LOG_TABLE = "CALL LOGS";
+	REJECT_TABLE = "REJECT REPORT";
+	ATTENDANCE_TABLE = "ATTENDANCE";
+	// "no" = every invite with its result (Accepted / Rejected / Timed Out / Assigned / Unassigned / Pending),
+	// the same as the agent app's Accept / Reject screen. "yes" = only the Rejected rows.
+	REJECT_REPORT_ONLY_REJECTED = "no";
+	// Same 3-minute invite window as the apps (INVITE_TIMEOUT_MS)
+	INVITE_TIMEOUT_MINUTES = 3;
+	result = Map();
+	try
+	{
+		isDry = false;
+		if(DRY_RUN == "yes")
+		{
+			isDry = true;
+		}
+		if(isDry == false && AT_TOKEN.startsWith("PASTE_"))
+		{
+			result.put("code","ERROR");
+			result.put("message","The Airtable token has not been pasted into airtableNightlyOtherTables in Zoho yet. Nothing was sent.");
+			info "airtableOther - " + result.toString();
+			return result.toString();
+		}
+		cutoffText = zoho.currentdate.toString("dd-MMM-yyyy") + " 01:00:00";
+		cutoff = cutoffText.toDateTime();
+		fromDt = SYNC_FROM.toDateTime();
+		winFrom = fromDt;
+		if(LOOKBACK_HOURS > 0)
+		{
+			winFrom = cutoff.subHour(LOOKBACK_HOURS);
+			if(winFrom < fromDt)
+			{
+				winFrom = fromDt;
+			}
+		}
+		nowDt = zoho.currenttime;
+		info "airtableOther - start " + nowDt + " | changed " + winFrom + " to " + cutoff + " | added from " + SYNC_FROM + " | dry=" + DRY_RUN;
+		ticketCache = Map();
+		vendorCache = Map();
+		techCache = Map();
+		jobs = List();
+		/* ================= 1. CALL LOGS (#22) - form Call_Log ================= */
+		if(SEND_CALL_LOGS == "yes")
+		{
+			clRows = List();
+			for each clr in Call_Log[Added_Time >= fromDt && Modified_Time >= winFrom && Modified_Time < cutoff] sort by Added_Time
+			{
+				if(clRows.size() < MAX_ROWS_PER_TABLE)
+				{
+					f = Map();
+					v = ifnull(clr.UCID,"").toString().trim();
+					if(v == "")
+					{
+						v = "ZOHO-" + clr.ID;
+					}
+					f.put("UCID",v);
+					v = ifnull(clr.Phone_Number,"").toString().trim();
+					if(v != "")
+					{
+						f.put("INCOMING_NUMBER",v);
+					}
+					// CASE_ID: Create_Case is a lookup (the ticket's record id) -> its RSID
+					tk = ifnull(clr.Create_Case,"").toString().replaceAll("[^0-9]","");
+					if(tk != "")
+					{
+						if(ticketCache.containKey(tk) == false)
+						{
+							tm = Map();
+							tm.put("case","");
+							tkLong = 0;
+							try
+							{
+								tkLong = tk.toLong();
+							}
+							catch (tkEx)
+							{
+								tkLong = 0;
+							}
+							if(tkLong > 0)
+							{
+								for each ccr in Create_Case[ID == tkLong]
+								{
+									tm.put("case",ifnull(ccr.Case_ID,"").toString().trim());
+									tm.put("vendor",ifnull(ccr.Assigned_Vendor,"").toString().replaceAll("[^0-9]",""));
+									tm.put("tech",ifnull(ccr.Assigned_Technician,"").toString().replaceAll("[^0-9]",""));
+									tm.put("accept",ifnull(ccr.Service_Acceptance,"").toString().trim());
+									tm.put("status",ifnull(ccr.Status,"").toString().trim().toUpperCase());
+								}
+							}
+							ticketCache.put(tk,tm);
+						}
+						v = ticketCache.get(tk).get("case");
+						if(v != "")
+						{
+							f.put("CASE_ID",v);
+						}
+					}
+					v = ifnull(clr.Call_Status,"").toString().trim();
+					if(v != "")
+					{
+						f.put("CALL_STATUS",v);
+					}
+					v = ifnull(clr.Call_Outcome,"").toString().trim();
+					if(v != "")
+					{
+						f.put("CALL_OUTCOME",v);
+					}
+					v = ifnull(clr.Call_Direction,"").toString().trim();
+					if(v != "")
+					{
+						f.put("CALL_DIRECTION",v);
+					}
+					// durations are stored in SECONDS by getCallbackStatus
+					v = ifnull(clr.Call_Duration,"").toString().trim();
+					if(v != "")
+					{
+						try
+						{
+							f.put("CALL_DURATION",v.toDecimal());
+						}
+						catch (cdEx)
+						{
+							info "airtableOther - call " + clr.ID + ": Call_Duration is not a number (" + v + "), left out";
+						}
+					}
+					v = ifnull(clr.Time_To_Answer,"").toString().trim();
+					if(v != "")
+					{
+						try
+						{
+							f.put("TIME_TO_ANSWER",v.toDecimal());
+						}
+						catch (ttaEx)
+						{
+							info "airtableOther - call " + clr.ID + ": Time_To_Answer is not a number (" + v + "), left out";
+						}
+					}
+					v = ifnull(clr.Total_Duration,"").toString().trim();
+					if(v != "")
+					{
+						try
+						{
+							f.put("TOTAL_DURATION",v.toDecimal());
+						}
+						catch (tdEx)
+						{
+							info "airtableOther - call " + clr.ID + ": Total_Duration is not a number (" + v + "), left out";
+						}
+					}
+					// date-times go in as text here and are turned into ISO dates in step 4
+					v = ifnull(clr.Call_Start_Time,"").toString().trim();
+					if(v != "")
+					{
+						f.put("CALL_START_TIME",v);
+					}
+					v = ifnull(clr.Call_End_Time,"").toString().trim();
+					if(v != "")
+					{
+						f.put("CALL_END_TIME",v);
+					}
+					v = ifnull(clr.Agent_Name,"").toString().trim();
+					if(v != "")
+					{
+						f.put("AGENT_NAME",v);
+					}
+					v = ifnull(clr.Audio_File_URL,"").toString().trim();
+					if(v != "")
+					{
+						f.put("AUDIO_FILE_URL",v);
+					}
+					v = ifnull(clr.Call_Callback_History,"").toString().trim();
+					if(v != "")
+					{
+						f.put("CALL_CALLBACK_HISTORY",v);
+					}
+					clRows.add(f);
+				}
+			}
+			if(clRows.size() >= MAX_ROWS_PER_TABLE)
+			{
+				info "airtableOther - CALL LOGS: the " + MAX_ROWS_PER_TABLE + "-row limit was reached; raise MAX_ROWS_PER_TABLE and run again for the rest";
+			}
+			job = Map();
+			job.put("table",CALL_LOG_TABLE);
+			mergeOn = List();
+			mergeOn.add("UCID");
+			job.put("merge",mergeOn);
+			dtCols = List();
+			dtCols.add("CALL_START_TIME");
+			dtCols.add("CALL_END_TIME");
+			job.put("dt",dtCols);
+			job.put("rows",clRows);
+			jobs.add(job);
+		}
+		/* ================= 2. REJECT REPORT (#23) - form Invites ================= */
+		/* Same rules as the agent app's Accept / Reject screen (iaStatusOf / iaStatusInContext):
+		   Unassigned (office took it back) > Accepted > Rejected (a real reject, not the form's default
+		   "RSP REJECT") > technician hand-off: Accepted when the ticket names that technician, else Assigned >
+		   the vendor the ticket is assigned to: Accepted > older than the invite window: Timed Out > Pending. */
+		if(SEND_REJECT_REPORT == "yes")
+		{
+			rjRows = List();
+			for each ivr in Invites[Added_Time >= fromDt && Modified_Time >= winFrom && Modified_Time < cutoff] sort by Added_Time
+			{
+				if(rjRows.size() < MAX_ROWS_PER_TABLE)
+				{
+					tk = ifnull(ivr.RSID,"").toString().replaceAll("[^0-9]","");
+					tm = Map();
+					tm.put("case","");
+					tm.put("vendor","");
+					tm.put("tech","");
+					tm.put("accept","");
+					tm.put("status","");
+					if(tk != "")
+					{
+						if(ticketCache.containKey(tk) == false)
+						{
+							tm2 = Map();
+							tm2.put("case","");
+							tm2.put("vendor","");
+							tm2.put("tech","");
+							tm2.put("accept","");
+							tm2.put("status","");
+							ivLong = 0;
+							try
+							{
+								ivLong = tk.toLong();
+							}
+							catch (ivEx)
+							{
+								ivLong = 0;
+							}
+							if(ivLong > 0)
+							{
+								for each ccr in Create_Case[ID == ivLong]
+								{
+									tm2.put("case",ifnull(ccr.Case_ID,"").toString().trim());
+									tm2.put("vendor",ifnull(ccr.Assigned_Vendor,"").toString().replaceAll("[^0-9]",""));
+									tm2.put("tech",ifnull(ccr.Assigned_Technician,"").toString().replaceAll("[^0-9]",""));
+									tm2.put("accept",ifnull(ccr.Service_Acceptance,"").toString().trim());
+									tm2.put("status",ifnull(ccr.Status,"").toString().trim().toUpperCase());
+								}
+							}
+							ticketCache.put(tk,tm2);
+						}
+						tm = ticketCache.get(tk);
+					}
+					caseText = ifnull(tm.get("case"),"").toString();
+					if(caseText == "")
+					{
+						caseText = tk;
+					}
+					// who: the vendor, else the technician (a fleet hand-off row)
+					vid = ifnull(ivr.Vendor,"").toString().replaceAll("[^0-9]","");
+					tid = ifnull(ivr.Technician,"").toString().replaceAll("[^0-9]","");
+					who = "";
+					if(vid != "")
+					{
+						if(vendorCache.containKey(vid) == false)
+						{
+							vnm = "";
+							vLong = 0;
+							try
+							{
+								vLong = vid.toLong();
+							}
+							catch (vidEx)
+							{
+								vLong = 0;
+							}
+							if(vLong > 0)
+							{
+								for each vnr in vendors[ID == vLong]
+								{
+									vnm = ifnull(vnr.vendor_name,"").toString().trim();
+								}
+							}
+							vendorCache.put(vid,vnm);
+						}
+						who = vendorCache.get(vid);
+					}
+					if(who == "" && tid != "")
+					{
+						if(techCache.containKey(tid) == false)
+						{
+							tnm = "";
+							tLong = 0;
+							try
+							{
+								tLong = tid.toLong();
+							}
+							catch (tidEx)
+							{
+								tLong = 0;
+							}
+							if(tLong > 0)
+							{
+								for each tnr in technicians[ID == tLong]
+								{
+									tnm = ifnull(tnr.technician_name,"").toString().trim();
+								}
+							}
+							techCache.put(tid,tnm);
+						}
+						who = techCache.get(tid);
+					}
+					if(who == "")
+					{
+						who = "Unknown";
+					}
+					san = ifnull(ivr.Service_Acceptance_Next,"").toString().trim().toUpperCase();
+					ist = ifnull(ivr.Status,"").toString().trim().toUpperCase();
+					reason = ifnull(ivr.Reject_Reason,"").toString().trim();
+					responded = ifnull(ivr.Responded_At,"").toString().trim();
+					invitedText = ifnull(ivr.Invited_At,"").toString().trim();
+					if(invitedText == "")
+					{
+						invitedText = ifnull(ivr.Added_Time,"").toString().trim();
+					}
+					status = "";
+					if(san == "NO" && ist.contains("REJECT"))
+					{
+						status = "Unassigned";
+					}
+					else if(san == "YES")
+					{
+						status = "Accepted";
+					}
+					else if(ist.contains("REJECT") && (reason != "" || responded != ""))
+					{
+						status = "Rejected";
+					}
+					else if(vid == "" && tid != "")
+					{
+						status = "Assigned";
+						tst = ifnull(tm.get("status"),"").toString();
+						if(tid == ifnull(tm.get("tech"),"").toString() && ifnull(tm.get("accept"),"").toString() != "")
+						{
+							if(tst != "RSP IRA (INVITE RESPONSE AWAITED)" && tst != "RSP REJECT" && tst != "READY FOR ASSIGNMENT")
+							{
+								status = "Accepted";
+							}
+						}
+					}
+					else if(vid != "" && vid == ifnull(tm.get("vendor"),"").toString())
+					{
+						status = "Accepted";
+					}
+					else
+					{
+						status = "Pending";
+						invDt = null;
+						try
+						{
+							invDt = invitedText.toDateTime();
+						}
+						catch (invDtEx)
+						{
+							invDt = null;
+						}
+						if(invDt != null)
+						{
+							ageMin = (nowDt.toLong() - invDt.toLong()) / 60000;
+							if(ageMin > INVITE_TIMEOUT_MINUTES)
+							{
+								status = "Timed Out";
+							}
+						}
+					}
+					// a reject with no reason / time on the invite: take them from the rejection log (Task_Rejections)
+					if(status == "Rejected" && (reason == "" || responded == ""))
+					{
+						whoLower = who.toLowerCase();
+						for each trr in Task_Rejections[RSID == caseText || RSID == tk] sort by Rejected_At
+						{
+							if(ifnull(trr.RSP_Name,"").toString().trim().toLowerCase() == whoLower)
+							{
+								if(reason == "")
+								{
+									reason = ifnull(trr.Reason,"").toString().trim();
+								}
+								if(responded == "")
+								{
+									responded = ifnull(trr.Rejected_At,"").toString().trim();
+								}
+							}
+						}
+					}
+					// a timed-out invite was never answered: no responded time (Task Tracker #18)
+					if(status == "Timed Out")
+					{
+						responded = "";
+					}
+					sendIt = true;
+					if(REJECT_REPORT_ONLY_REJECTED == "yes" && status != "Rejected")
+					{
+						sendIt = false;
+					}
+					// RSID is part of the row key: an invite with no case cannot be matched, so it is not sent
+					if(caseText == "")
+					{
+						sendIt = false;
+					}
+					if(sendIt)
+					{
+						f = Map();
+						f.put("RSID",caseText);
+						f.put("VENDOR_NAME",who);
+						f.put("STATUS",status);
+						if(invitedText != "")
+						{
+							f.put("INVITED_DATE_TIME",invitedText);
+						}
+						if(responded != "")
+						{
+							f.put("RESPONDED_DATE_TIME",responded);
+						}
+						if(reason != "")
+						{
+							f.put("REASON",reason);
+						}
+						rjRows.add(f);
+					}
+				}
+			}
+			if(rjRows.size() >= MAX_ROWS_PER_TABLE)
+			{
+				info "airtableOther - REJECT REPORT: the " + MAX_ROWS_PER_TABLE + "-row limit was reached; raise MAX_ROWS_PER_TABLE and run again for the rest";
+			}
+			job = Map();
+			job.put("table",REJECT_TABLE);
+			mergeOn = List();
+			mergeOn.add("RSID");
+			mergeOn.add("VENDOR_NAME");
+			job.put("merge",mergeOn);
+			dtCols = List();
+			dtCols.add("INVITED_DATE_TIME");
+			dtCols.add("RESPONDED_DATE_TIME");
+			job.put("dt",dtCols);
+			job.put("rows",rjRows);
+			jobs.add(job);
+		}
+		/* ================= 3. ATTENDANCE (#24) - form Attendance ================= */
+		if(SEND_ATTENDANCE == "yes")
+		{
+			atRows = List();
+			for each atr in Attendance[Added_Time >= fromDt && Modified_Time >= winFrom && Modified_Time < cutoff] sort by Added_Time
+			{
+				if(atRows.size() < MAX_ROWS_PER_TABLE)
+				{
+					f = Map();
+					f.put("ENTRY_ID",atr.ID.toString());
+					v = ifnull(atr.Name,"").toString().trim();
+					if(v != "")
+					{
+						f.put("VENDOR_NAME",v);
+					}
+					v = ifnull(atr.Status,"").toString().trim();
+					if(v != "")
+					{
+						f.put("STATUS",v);
+					}
+					v = ifnull(atr.Date_Time,"").toString().trim();
+					if(v != "")
+					{
+						f.put("DATE-TIME",v);
+					}
+					v = ifnull(atr.LatLong,"").toString().trim();
+					if(v != "")
+					{
+						f.put("LAT LONG",v);
+					}
+					v = ifnull(atr.User_Type,"").toString().trim();
+					if(v != "")
+					{
+						f.put("USER_TYPE",v);
+					}
+					v = ifnull(atr.Email,"").toString().trim();
+					if(v != "")
+					{
+						f.put("EMAIL",v);
+					}
+					atRows.add(f);
+				}
+			}
+			if(atRows.size() >= MAX_ROWS_PER_TABLE)
+			{
+				info "airtableOther - ATTENDANCE: the " + MAX_ROWS_PER_TABLE + "-row limit was reached; raise MAX_ROWS_PER_TABLE and run again for the rest";
+			}
+			job = Map();
+			job.put("table",ATTENDANCE_TABLE);
+			mergeOn = List();
+			mergeOn.add("ENTRY_ID");
+			job.put("merge",mergeOn);
+			dtCols = List();
+			dtCols.add("DATE-TIME");
+			job.put("dt",dtCols);
+			job.put("rows",atRows);
+			jobs.add(job);
+		}
+		/* ================= 4. date-times -> ISO with the India offset ================= */
+		/* "2026-12-08 10:15:30" (Ozonetel) is rebuilt as text; anything else is read in the app's own format
+		   ("08-Dec-2026 10:15:30"). A value that cannot be read is left out of that row (logged) - never a guess. */
+		for each job in jobs
+		{
+			jRows = job.get("rows");
+			jDt = job.get("dt");
+			for each jr in jRows
+			{
+				for each dk in jDt
+				{
+					if(jr.containKey(dk))
+					{
+						dtxt = jr.get(dk).toString().trim();
+						isoOut = "";
+						if(dtxt.length() >= 16 && dtxt.subString(4,5) == "-" && dtxt.subString(7,8) == "-")
+						{
+							secPart = ":00";
+							if(dtxt.length() >= 19 && dtxt.subString(16,17) == ":")
+							{
+								secPart = dtxt.subString(16,19);
+							}
+							isoOut = dtxt.subString(0,10) + "T" + dtxt.subString(11,16) + secPart + "+05:30";
+						}
+						else
+						{
+							try
+							{
+								dtv = dtxt.toDateTime();
+								isoOut = dtv.toString("yyyy-MM-dd") + "T" + dtv.toString("HH:mm:ss") + "+05:30";
+							}
+							catch (isoEx)
+							{
+								isoOut = "";
+							}
+						}
+						if(isoOut != "")
+						{
+							jr.put(dk,isoOut);
+						}
+						else
+						{
+							jr.remove(dk);
+							info "airtableOther - " + job.get("table") + ": " + dk + " is not a date-time (" + dtxt + "), left out of that row";
+						}
+					}
+				}
+			}
+		}
+		/* ================= 5. dry run: show, send nothing ================= */
+		if(isDry)
+		{
+			preview = Map();
+			for each job in jobs
+			{
+				jRows = job.get("rows");
+				firstTwo = List();
+				pn = 0;
+				for each jr in jRows
+				{
+					if(pn < 2)
+					{
+						firstTwo.add(jr);
+					}
+					pn = pn + 1;
+				}
+				one = Map();
+				one.put("would_send",jRows.size());
+				one.put("first_two",firstTwo);
+				preview.put(job.get("table"),one);
+			}
+			result.put("code","DRY_RUN");
+			result.put("window_from",winFrom.toString());
+			result.put("window_to",cutoff.toString());
+			result.put("tables",preview);
+			info "airtableOther - DRY RUN: " + result.toString();
+			return result.toString();
+		}
+		/* ================= 6. send: upsert in batches of 10 (Airtable's limit) ================= */
+		/* Pass 1 sends 10 at a time; a batch Airtable refuses is resent one row at a time (pass 2), so one bad
+		   row never costs the other nine. For a single row, a column Airtable does not have (UNKNOWN_FIELD_NAME)
+		   or a value it refuses (INVALID_VALUE_FOR_COLUMN) is left out and the rest of the row is sent; those
+		   columns are listed in the result. The key columns are never left out. */
+		hdr = Map();
+		hdr.put("Authorization","Bearer " + AT_TOKEN);
+		hdr.put("Content-Type","application/json");
+		ATTEMPTS = "1,2,3,4,5,6,7,8".toList(",");
+		PASSES = "1,2".toList(",");
+		summary = Map();
+		anyFail = false;
+		for each job in jobs
+		{
+			jTable = job.get("table");
+			jMerge = job.get("merge");
+			jRows = job.get("rows");
+			atUrl = "https://api.airtable.com/v0/" + AT_BASE + "/" + jTable.replaceAll(" ","%20");
+			sentCount = 0;
+			failCount = 0;
+			errors = List();
+			leftOutCols = List();
+			retryRows = List();
+			for each passNo in PASSES
+			{
+				batchSize = 10;
+				passRows = jRows;
+				if(passNo == "2")
+				{
+					batchSize = 1;
+					passRows = retryRows;
+					if(retryRows.size() > 0)
+					{
+						info "airtableOther - " + jTable + ": resending " + retryRows.size() + " row(s) one at a time";
+					}
+				}
+				chunk = List();
+				total = passRows.size();
+				idx = 0;
+				for each pr in passRows
+				{
+					chunk.add(pr);
+					if(chunk.size() == batchSize || idx == total - 1)
+					{
+						respText = "";
+						sendDone = false;
+						for each attempt in ATTEMPTS
+						{
+							if(sendDone == false)
+							{
+								recs = List();
+								for each cf in chunk
+								{
+									r1 = Map();
+									r1.put("fields",cf);
+									recs.add(r1);
+								}
+								ups = Map();
+								ups.put("fieldsToMergeOn",jMerge);
+								body = Map();
+								body.put("performUpsert",ups);
+								body.put("records",recs);
+								body.put("typecast",true);
+								try
+								{
+									resp = invokeurl
+									[
+										url :atUrl
+										type :PATCH
+										parameters:body.toString()
+										headers:hdr
+									];
+									respText = resp.toString();
+								}
+								catch (sendEx)
+								{
+									respText = "{\"error\":\"" + sendEx.toString().replaceAll("\"","'") + "\"}";
+								}
+								sendDone = true;
+								if(chunk.size() == 1 && (respText.contains("UNKNOWN_FIELD_NAME") || respText.contains("INVALID_VALUE_FOR_COLUMN")))
+								{
+									badCol = "";
+									errMsg = "";
+									try
+									{
+										errMap = respText.toMap();
+										errInner = errMap.get("error");
+										errMsg = errInner.get("message").toString();
+										if(errMsg.contains("for field "))
+										{
+											badCol = errMsg.getSuffix("for field ").trim();
+											if(badCol.contains(" "))
+											{
+												badCol = badCol.getPrefix(" ");
+											}
+											badCol = badCol.remove("\"");
+										}
+										else if(errMsg.contains("\""))
+										{
+											afterQuote = errMsg.getSuffix("\"");
+											if(afterQuote.contains("\""))
+											{
+												badCol = afterQuote.getPrefix("\"");
+											}
+										}
+									}
+									catch (colEx)
+									{
+										badCol = "";
+									}
+									if(badCol != "" && jMerge.contains(badCol) == false)
+									{
+										c0 = chunk.get(0);
+										if(c0.containKey(badCol))
+										{
+											c0.remove(badCol);
+											if(leftOutCols.contains(badCol) == false)
+											{
+												leftOutCols.add(badCol);
+											}
+											info "airtableOther - " + jTable + ": column " + badCol + " left out of one row (Airtable: " + errMsg + "), resending the rest";
+											sendDone = false;
+										}
+									}
+								}
+							}
+						}
+						respMap = Map();
+						try
+						{
+							respMap = respText.toMap();
+						}
+						catch (mapEx)
+						{
+							respMap = Map();
+						}
+						upRecs = null;
+						if(respMap != null && respMap.containKey("records"))
+						{
+							upRecs = respMap.get("records");
+						}
+						if(upRecs != null && upRecs.size() == chunk.size())
+						{
+							sentCount = sentCount + chunk.size();
+						}
+						else if(batchSize > 1 && chunk.size() > 1)
+						{
+							for each rr in chunk
+							{
+								retryRows.add(rr);
+							}
+							info "airtableOther - " + jTable + ": Airtable refused a batch of " + chunk.size() + ", each row is resent on its own: " + respText;
+						}
+						else
+						{
+							failCount = failCount + chunk.size();
+							if(errors.size() < 5)
+							{
+								errors.add(respText);
+							}
+							info "airtableOther - " + jTable + ": Airtable REFUSED a row (it is tried again next night while it is inside the look-back): " + respText;
+						}
+						chunk = List();
+					}
+					idx = idx + 1;
+				}
+			}
+			if(failCount > 0)
+			{
+				anyFail = true;
+			}
+			one = Map();
+			one.put("rows",jRows.size());
+			one.put("sent",sentCount);
+			one.put("failed",failCount);
+			one.put("left_out_columns",leftOutCols);
+			one.put("errors",errors);
+			summary.put(jTable,one);
+			if(leftOutCols.size() > 0)
+			{
+				info "airtableOther - " + jTable + ": columns NOT stored (missing in Airtable or wrong type - check their names/types): " + leftOutCols.toString(", ");
+			}
+		}
+		if(anyFail)
+		{
+			result.put("code","PARTIAL");
+		}
+		else
+		{
+			result.put("code","SUCCESS");
+		}
+		result.put("window_from",winFrom.toString());
+		result.put("window_to",cutoff.toString());
+		result.put("tables",summary);
+		info "airtableOther - done: " + result.toString();
+	}
+	catch (e)
+	{
+		result.put("code","ERROR");
+		result.put("message",e.toString());
+		info "airtableOther - ERROR " + e.toString();
+	}
+	return result.toString();
+}

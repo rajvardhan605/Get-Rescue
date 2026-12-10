@@ -34,6 +34,9 @@ img,svg{max-width:100%}
 .brand b{font-family:var(--f-disp);font-weight:900;font-size:19px;color:#fff;letter-spacing:.3px;line-height:1}
 .search{position:relative;flex:1;min-width:200px;display:flex;align-items:center;gap:9px;background:#fff;border:1.5px solid transparent;border-radius:11px;padding:0 12px;transition:.15s}
 .search:focus-within{border-color:var(--signal);box-shadow:0 0 0 3px rgba(241,90,34,.25)}
+/* 2026-12-04 client: Operations Manager's extra top-bar buttons squeezed the search box to its
+   200px minimum - double it for them; the top bar wraps the buttons below if needed. */
+.topbar.ops-wide .search{min-width:400px}
 .search svg{width:18px;height:18px;color:var(--muted-2);flex:none}
 .search input{flex:1;border:0;outline:0;background:transparent;font-size:15px;color:var(--text);padding:12px 0;font-family:var(--f-body)}
 .search .x{border:0;background:transparent;color:var(--muted-2);cursor:pointer;padding:6px;display:none;line-height:0;border-radius:7px}
@@ -463,6 +466,7 @@ img,svg{max-width:100%}
   .wrap{padding:12px}
   .topbar{position:static}
   .search{order:3;flex-basis:100%;min-width:0}
+  .topbar.ops-wide .search{min-width:0}
   .grid,.summary,.fld-row{grid-template-columns:1fr}
   .bar{padding:10px 12px}
   .bar .inner{flex-wrap:wrap}
@@ -569,6 +573,16 @@ img,svg{max-width:100%}
       <svg viewBox="0 0 24 24"><path d="M9 11l3 3 7-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9" stroke="currentColor" stroke-width="2" stroke-linecap="round" fill="none"/></svg>
       Accept / Reject
     </button>
+    <!-- Tracker #26 / #27 (2026-12-08): open Zoho's own Call Log and Attendance reports.
+         Operations Manager + Super Admin only (same gate as Accept / Reject); hidden until boot(). -->
+    <button class="btn primary" id="callLogsBtn" type="button" style="display:none">
+      <svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.5c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+      Call Logs
+    </button>
+    <button class="btn primary" id="attendanceBtn" type="button" style="display:none">
+      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" stroke="currentColor" stroke-width="2" fill="none"/><path d="M16 2v4M8 2v4M3 10h18M9 16l2 2 4-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" fill="none"/></svg>
+      Attendance
+    </button>
     <button class="btn primary" id="newBtn" type="button">
       <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
       Create Ticket
@@ -619,6 +633,8 @@ img,svg{max-width:100%}
       <button class="btn ghost sm" id="vaViewToggle" type="button">List view</button>
       <button class="btn ghost sm" id="vendorAcctBack" type="button">Back to Dashboard</button></div>
     <div class="hint" style="margin:0 0 10px" id="vaListHint">Completed cases (RSP Closed / Closed) that haven't been Operations-approved yet. Click a case to expand its details below it. Approving a case locks its fee fields and moves it out of this list.</div>
+    <!-- Airtable result of the last approval (2026-12-01) - outside vaListColumns so a list refresh keeps it -->
+    <div id="vaAirtableStatus" class="form-card" style="margin:0 0 12px;padding:10px 14px" hidden></div>
     <div class="report-lists" id="vaListColumns"></div>
   </div>
 
@@ -4465,8 +4481,17 @@ const CLOSURE_FIELDS=[
   // maybeGenerateBooksInvoiceOnClosure() still goes through
   // onDemandInvoiceEligibility() and still refuses a ₹0 invoice, which is
   // correct: an amount of 0 means there is genuinely nothing to bill.
+  /* Invoice notice - 2026-12-01 (Amith): "remove invoice generation button, just replace it with a bright
+     colour notice that reads INVOICE WILL BE GENERATED ON CLOSURE ... otherwise NO INVOICE NEEDED".
+     The invoice is created by Close Case itself (invoiceBeforeClosing), which is unchanged. See
+     invoiceNoticeFor() for the exact wording rules (agreed 2026-12-01). */
+  { n:"__InvoiceNotice", l:"Invoice", t:"htmlblock", full:true, ephemeral:true,
+    html:(r)=>invoiceNoticeHtml(r) },
+  /* The button itself is now Super Admin only, on a CLOSED case with no invoice yet - the one recovery
+     path for a closed case that still needs an invoice (e.g. RSID701299: GST corrected after closing,
+     old invoice voided and its ID cleared). Agents never see it; everything inside it is unchanged. */
   { n:"Generate_OnDemand_Invoice", l:"Generate Invoice", t:"button", full:true, repeatable:true, agentEditable:true, ephemeral:true,
-    when:(s)=>customerInvoiceApplies(s),   // #88
+    when:(s)=>customerInvoiceApplies(s) && isSuperAdmin() && String((s && s.Status) || "").trim().toUpperCase()==="CLOSED" && !String((s && s.Zoho_Books_Invoice_ID) || "").trim(),   // #88 + 2026-12-01
     buttonLabel:"Generate Invoice", doneLabel:"Invoice Generated",
     action:(r)=>{
       if(r.Zoho_Books_Invoice_ID){
@@ -4581,7 +4606,7 @@ const CLOSURE_FIELDS=[
   { n:"__OnDemandInvoiceIdDisplay", l:"Zoho Books Invoice ID", t:"computed", full:true,
     when:(s)=>customerInvoiceApplies(s),   // #88
     compute:(r)=>r.Zoho_Books_Invoice_ID||"",
-    emptyHint:"Not generated yet — click \"Generate Invoice\" above." },
+    emptyHint:"Not generated yet — it is created automatically when the case is closed." },
   /* Invoice Number - 2026-10-26, user request. Shows the ticket's Invoice_number
      field, filled by onDemandInvoicing() from the generated Zoho Books invoice.
      Display-only (computed), so saving the Closure step never writes it. Shown
@@ -4766,7 +4791,7 @@ const CLOSURE_FIELDS=[
       return r && r.Zoho_Books_Invoice_URL ? String(r.Zoho_Books_Invoice_URL) : "";
     },
     linkLabel:"🧾 Open Invoice",
-    emptyMsg:"Not available yet — click \"Generate Invoice\" above." },
+    emptyMsg:"Not available yet — it is created automatically when the case is closed." },
   /* The invoice as a file ON THE TICKET — 2026-10-05, client item 16. The row
      above opens Zoho Books, which needs a Books login; this one downloads the
      PDF the Custom API attached to Create_Case.Invoice_PDF, so an agent with no
@@ -6791,7 +6816,7 @@ async function createRemainingPaymentLinkOnly(r){
       try{ await updateTicket(r.ID, fees); }catch(e){ console.warn("[Get-Rescue] createRemainingPaymentLinkOnly: fees not saved first (continuing)", e); }
     }
     const url = await generateZohoPaymentLink(r, due, caseLabel(r)+"-RF", paymentLinkDescriptionWithGst(r.Remaining_Fee, serviceLabelFor(r)), "Zoho_Payment_URL_Remaining");
-    if(!url){ toast("The payment link could not be created - check the console","err"); return ""; }
+    if(!url){ toast("The payment link could not be created","err"); return ""; }
     r.Zoho_Payment_URL_Remaining = url;
     toast("Payment link created - no WhatsApp sent. Use Open Payment Message Link below","ok");
     renderWizard();
@@ -7115,6 +7140,15 @@ async function sendStatusMilestoneMessages(prevStatus, newStatus, r){
   console.log("[Get-Rescue] status milestone:", (prev||"(none)"), "->", next, "| SEND", (first==="send_scheduled_confirmation"?"6":"5"), first, "then SEND 7 | service:", svcName, "| vehicle:", vehName);
   const ok1 = await sendWhatsAppTemplate(r.Phone_Number1, first, [svcName, vehName]);
   if(!ok1) toast("Saved, but the confirmation WhatsApp message failed to send — check console","err");
+  /* SEND 7 (cancellation policy) - ON DEMAND customers only, 2026-11-30 (Amith): "We need to send both
+     messages for on demand cases. For other client cases we have to send only the confirmation message.
+     dont send the cancellation policy message". Same rule after the scheduled confirmation (SEND 6).
+     isOnDemandClient() is the check invoicing and pricing already use; a ticket whose client cannot be
+     confirmed as ON DEMAND gets no policy message (never sent on a guess). */
+  if(!isOnDemandClient(r)){
+    console.log("[Get-Rescue] status milestone: SEND 7 cancellation policy NOT sent - not an ON DEMAND client (client:", clientDisplayName(r)||"(blank)", ")");
+    return;
+  }
   const ok2 = await sendWhatsAppTemplate(r.Phone_Number1, "inform_customer_request_confirmed_no_cancellation_after_5_mins", []);
   if(!ok2) toast("Saved, but the cancellation-policy WhatsApp message failed to send — check console","err");
 }
@@ -7333,6 +7367,43 @@ function onDemandRescueChargeAtClosure(r, finalTsf){
    CUSTOMER pays (Total Service Fee - Client Charge); the Client Charge itself is billed to the
    company outside this app, as before. Decides which invoice rows the closure page shows; the
    amount and the Completed rule stay in onDemandInvoiceEligibility() below. */
+/* Closure-page invoice notice - 2026-12-01 (Amith + the four confirmations of the same day).
+   Uses the SAME checks Close Case uses (bookingFeeConfirmedPaid / remainingFeeConfirmedPaid against
+   Total_Service_Fee, closure105Problem's own 0.01 tolerance), so the notice can never promise what the
+   close will not do. Returns { kind, text }:
+     done     - an invoice already exists            -> "INVOICE GENERATED - <number>"
+     none     - Not Converted, or Rescue Charge 0    -> "NO INVOICE NEEDED"
+     closed   - case closed without an invoice       -> "NO INVOICE GENERATED FOR THIS CASE"
+     will     - Rescue Charge > 0, BF + RF paid = TSF -> "INVOICE WILL BE GENERATED ON CLOSURE"
+     pending  - Rescue Charge > 0, not fully paid     -> "PAYMENT INCOMPLETE - ... ONCE FULLY PAID" */
+function invoiceNoticeFor(r){
+  r = r || {};
+  const invId = String(r.Zoho_Books_Invoice_ID || "").trim();
+  if(invId){
+    const num = String(r.Invoice_number || "").trim();
+    return { kind:"done", text:"INVOICE GENERATED — " + (num || invId) };
+  }
+  if(String(r.Closure_Status || "").trim()==="Not Converted") return { kind:"none", text:"NO INVOICE NEEDED" };
+  const rescue = Number(r.Rescue_Charge) || 0;
+  if(!(rescue > 0)) return { kind:"none", text:"NO INVOICE NEEDED" };
+  if(String(r.Status || "").trim().toUpperCase()==="CLOSED") return { kind:"closed", text:"NO INVOICE GENERATED FOR THIS CASE" };
+  const bf = bookingFeeConfirmedPaid(r) ? (Number(r.Booking_Fee) || 0) : 0;
+  const rf = remainingFeeConfirmedPaid(r) ? (Number(r.Remaining_Fee) || 0) : 0;
+  const tsf = Number(r.Total_Service_Fee) || 0;
+  if(Math.abs(bf + rf - tsf) <= 0.01) return { kind:"will", text:"INVOICE WILL BE GENERATED ON CLOSURE" };
+  return { kind:"pending", text:"PAYMENT INCOMPLETE — INVOICE WILL BE GENERATED ON CLOSURE ONCE FULLY PAID" };
+}
+function invoiceNoticeHtml(r){
+  const n = invoiceNoticeFor(r);
+  const look = {
+    will:    "background:#FFE8D6;border:2px solid #E8541E;color:#9A3412",
+    pending: "background:#FEF3C7;border:2px solid #D97706;color:#92400E",
+    done:    "background:#DCFCE7;border:2px solid #16A34A;color:#166534",
+    none:    "background:#F1F5F9;border:2px solid #94A3B8;color:#334155",
+    closed:  "background:#F1F5F9;border:2px solid #94A3B8;color:#334155"
+  }[n.kind];
+  return '<div class="invoice-notice" data-kind="' + n.kind + '" style="' + look + ';border-radius:10px;padding:12px 14px;font-weight:800;letter-spacing:.04em;font-size:14px;text-align:center">' + esc(n.text) + '</div>';
+}
 function customerInvoiceApplies(r){
   if(isOnDemandClient(r)) return true;
   return (Number(r && r.Rescue_Charge)||0) > 0;
@@ -8004,6 +8075,7 @@ function closureVendorFeeFields(r){
     const fee = computeVendorFeeForTicket(rec, vendorRaw);
     if(!fee) return {};
     return {
+      Vendor_Base_Fee: fee.baseFee,   // 2026-12-01 - for Airtable VENDOR_BASE_FEE (field created on Create_Case)
       Vendor_KM_Fee: fee.kmFee,
       Vendor_Gross_Fee: fee.grossFee,
       Vendor_Net_Fee: fee.netFee,
@@ -8172,7 +8244,9 @@ async function loadVendorAcct(){
   VA_SELECTED=new Set(); // never carry a tick across a reload of the case list
   $("vaListColumns").innerHTML='<div class="center-state"><div class="spin"></div></div>';
   const all = await apiGet(null);
-  VA_CASES = all.filter(isPendingOpsApproval);
+  /* 2026-12-07 client (5/12 list, point 1): Not Converted cases have no vendor fee and can never be
+     approved, so they are no longer listed here. Only this list changes; the cases are untouched. */
+  VA_CASES = all.filter(isPendingOpsApproval).filter(function(r){ return String(r.Closure_Status||"").trim().toUpperCase()!=="NOT CONVERTED"; });
   VA_CASES.forEach(seedExtrasFromClosure);   // #22
   console.log("[Get-Rescue] loadVendorAcct: "+all.length+" total tickets, "+VA_CASES.length+" pending Operations approval");
   renderVendorAcctList();
@@ -8649,6 +8723,78 @@ function recalcVendorAcctGridTotals(){
    instead of an indeterminate mix. Same sequential shape recordVendorPayment()
    already uses for its own per-case write-backs. Each case is approved with
    EXACTLY the payload a single approval would have written. */
+/* Send approved cases to Airtable - 2026-12-01 (Amith: "Dont wait for 1AM to pass it. We will pass it
+   when the Approve button is clicked, along with approval"; the nightly schedule is switched off).
+   Runs AFTER the approval is saved and never touches it: an Airtable problem cannot undo, block or
+   repeat an approval. The result stays on screen (vaAirtableStatus) with a Retry for the cases that
+   did not go. The server side (airtableSendApproved -> airtableSyncClosedTickets) creates the row,
+   or UPDATES the existing one for a case already in Airtable - never a second row.
+   AIRTABLE_ON_APPROVE = false switches the whole send off (approval then works exactly as before). */
+const AIRTABLE_ON_APPROVE = true;
+function vaAirtableStatusShow(html, kind){
+  const el=document.getElementById("vaAirtableStatus");
+  if(!el) return;
+  el.hidden=false;
+  el.style.borderLeft="4px solid "+(kind==="err" ? "var(--danger, #b42318)" : (kind==="ok" ? "var(--ok, #2e8b57)" : "var(--muted, #888)"));
+  el.innerHTML=html;
+}
+async function sendApprovedToAirtable(items){
+  if(!AIRTABLE_ON_APPROVE || !items || !items.length) return null;
+  const ids=items.map(function(x){ return String(x.id); });
+  const labelOf={}; items.forEach(function(x){ labelOf[String(x.id)]=x.label||String(x.id); });
+  const names=function(list){ return list.map(function(id){ return esc(labelOf[String(id)]||String(id)); }).join(", "); };
+  vaAirtableStatusShow("Sending "+ids.length+" approved case"+(ids.length===1?"":"s")+" to Airtable… ("+names(ids)+")", "");
+  const fn=resolve("invokeCustomApi");
+  let data=null, why="";
+  if(!fn){
+    why="the invokeCustomApi method is not available on this page";
+  } else {
+    try{
+      const res=await fn({ api_name:"airtableSendApproved", workspace_name:"getrescued", http_method:"POST", content_type:"application/json",
+        payload:{ ticketIds: ids.join(",") } });
+      data=res;
+      if(data && typeof data.result==="string"){ try{ data=JSON.parse(data.result); }catch(pe){ /* keep raw for the log */ } }
+      console.log("[Get-Rescue] Airtable on approval:", ids.join(","), "->", res, "| unwrapped:", data);
+    }catch(e){
+      why=(e&&(e.message||e.responseText))||String(e||"unknown error");
+      console.warn("[Get-Rescue] Airtable on approval failed (the approval itself is saved):", e);
+    }
+  }
+  const sentIds=(data && Array.isArray(data.sent_ids)) ? data.sent_ids.map(String) : [];
+  let failedIds=(data && Array.isArray(data.failed_ids)) ? data.failed_ids.map(String) : [];
+  // anything not confirmed as sent counts as not sent - never reported as sent on a guess
+  ids.forEach(function(id){ if(sentIds.indexOf(id)<0 && failedIds.indexOf(id)<0) failedIds.push(id); });
+  if(!why && data && String(data.code||"").toUpperCase()==="ERROR") why=String(data.message||"Airtable sync returned an error");
+  if(!why && data && Array.isArray(data.errors) && data.errors.length) why=String(data.errors[0]);
+  if(!why && failedIds.length && !data) why="no reply from the airtableSendApproved Custom API (is it created in Zoho?)";
+  if(why.length>300) why=why.slice(0,300)+"…";
+  const updated=(data && Number(data.updated))||0;
+  /* Columns the sync had to LEAVE OUT of the row - 2026-12-04 (client: INVOICE_NUMBER
+     empty in Airtable). The sync drops a column Airtable refuses (unknown name or wrong
+     type) and still stores the rest, so the row arrived but that value never did. The
+     reply always listed them; only the console ever saw it. */
+  const colList=function(v){ if(Array.isArray(v)) return v.map(String).filter(Boolean); const s=String(v==null?"":v).replace(/^\[|\]$/g,"").trim(); return s?s.split(/\s*,\s*/).filter(Boolean):[]; };
+  const missingCols=colList(data && data.missing_columns), wrongTypeCols=colList(data && data.wrong_type_columns);
+  const leftOutHtml=(missingCols.length||wrongTypeCols.length)
+    ? "<br><span style=\"font-size:12px\"><b>Some values were left out of Airtable:</b>"+
+      (missingCols.length?(" columns not found in Airtable: "+esc(missingCols.join(", "))+" (create them, names must match exactly);"):"")+
+      (wrongTypeCols.length?(" Airtable refused the value for: "+esc(wrongTypeCols.join(", "))+" (check that column's type, e.g. text not number);"):"")+
+      " then approve again or use Retry to update the row.</span>"
+    : "";
+  if(!failedIds.length){
+    vaAirtableStatusShow("✓ Airtable: "+sentIds.length+" approved case"+(sentIds.length===1?"":"s")+" sent"+(updated?(" ("+updated+" existing row"+(updated===1?"":"s")+" updated)"):"")+" — "+names(sentIds)+leftOutHtml, leftOutHtml?"err":"ok");
+    toast("Sent to Airtable: "+sentIds.length+" case"+(sentIds.length===1?"":"s"),"ok");
+  } else {
+    const retryItems=items.filter(function(x){ return failedIds.indexOf(String(x.id))>=0; });
+    vaAirtableStatusShow((sentIds.length?("✓ Sent to Airtable: "+names(sentIds)+"<br>"):"")+
+      "<b>Approved, but NOT sent to Airtable:</b> "+names(failedIds)+(why?("<br><span style=\"font-size:12px\">Reason: "+esc(why)+"</span>"):"")+leftOutHtml+
+      "<div style=\"margin-top:8px\"><button class=\"btn ghost sm\" type=\"button\" id=\"vaAirtableRetry\">Retry sending to Airtable</button></div>", "err");
+    const rb=document.getElementById("vaAirtableRetry");
+    if(rb) rb.onclick=function(){ rb.disabled=true; rb.textContent="Retrying…"; sendApprovedToAirtable(retryItems); };
+    toast("Approved, but "+failedIds.length+" case"+(failedIds.length===1?"":"s")+" not sent to Airtable — see the note on this screen","err");
+  }
+  return { sentIds: sentIds, failedIds: failedIds, why: why };
+}
 async function bulkApproveVendorAcct(){
   const sel = vaSelectedRows();
   if(!sel.length){ toast("Select at least one case","err"); return; }
@@ -8668,7 +8814,7 @@ async function bulkApproveVendorAcct(){
     if(!proceedPending) return;
   }
   const btn=$("vaBulkApproveBtn"); btn.disabled=true; btn.textContent="Approving…";
-  let done=0; const failed=[];
+  let done=0; const failed=[]; const approvedForAirtable=[];
   for(const d of sel){
     /* The REASON travels with the failure — 2026-10-03, user-reported: this
        screen said only "0 approved, 1 failed: RSID835005" and dropped the real
@@ -8681,6 +8827,7 @@ async function bulkApproveVendorAcct(){
       payload = vendorAcctApprovalPayload(d.r, d.fee, d.r.Extras, d.r.Ops_Approval_Comments, null);
       await apiUpdateApproval(d.r.ID, payload);
       done++;
+      approvedForAirtable.push({ id:d.r.ID, label:caseLabel(d.r) });
       VA_CASES = VA_CASES.filter(function(x){ return String(x.ID)!==String(d.r.ID); });
       VA_SELECTED.delete(String(d.r.ID));
     }catch(e){
@@ -8700,6 +8847,8 @@ async function bulkApproveVendorAcct(){
   }
   VA_OPEN_ID=null;
   renderVendorAcctList();
+  // AFTER the approvals are saved and the list redrawn - see sendApprovedToAirtable()
+  if(approvedForAirtable.length) sendApprovedToAirtable(approvedForAirtable);
 }
 function renderVendorAcctList(){
   $("vaListSub").textContent = VA_CASES.length+" case"+(VA_CASES.length===1?"":"s")+" pending Operations approval";
@@ -8797,6 +8946,9 @@ function vendorAcctApprovalPayload(r, fee, extras, comments, roundTripKm, waitMi
     Vendor_Wait_Fee: Number(fee.waitFee)||0,
     Vendor_Overtime_Fee: Number(fee.overtimeFee)||0,
     Ops_Approval_Comments: comments||"",
+    /* Vendor_Base_Fee - 2026-12-01 (Amith: "VENDOR_BASE_FEE to be added to airtable"). The base fee the
+       other fees were built on (Day/Night rate card), frozen on the case like KM / Gross / Net. */
+    Vendor_Base_Fee: fee.baseFee,
     Vendor_KM_Fee: fee.kmFee,
     Vendor_Gross_Fee: fee.grossFee,
     Vendor_Net_Fee: fee.netFee,
@@ -8923,6 +9075,8 @@ async function saveVendorAcctApproval(r, vendorRaw){
     VA_CASES = VA_CASES.filter(function(x){ return String(x.ID)!==String(r.ID); });
     VA_OPEN_ID=null;
     renderVendorAcctList();
+    // AFTER the approval is saved - see sendApprovedToAirtable()
+    sendApprovedToAirtable([{ id:r.ID, label:caseLabel(r) }]);
   }catch(e){
     toast(friendlySaveError(e, "Could not save"),"err");
     btn.disabled=false; btn.textContent="Operations Approved";
@@ -9494,7 +9648,7 @@ function renderAccountsPayableList(){
   // GST Paid recalculates the same way, so the per-case column tracks whatever
   // figure Accounts types rather than only updating on save (2026-09-26).
   $("apGstPaid").oninput=recalcAccountsPayableTotals;
-  $("apRecordBtn").onclick=function(){ if(apSelectionMode()==="gst") recordGstOnlyPayment(); else recordVendorPayment(); };
+  $("apRecordBtn").onclick=function(){ const m=apSelectionMode(); if(m==="gst" || ((m==="fee"||m==="mixed") && apGstOnlyIntent())) recordGstOnlyPayment(); else recordVendorPayment(); };
   recalcAccountsPayableTotals();
 }
 /* allocateBatchTds() — 2026-09-14. Fixes a real, measured defect found by
@@ -9590,6 +9744,22 @@ function apGstTxnState(){
   const date = d ? String(d.value||"").trim() : "";
   const utr = u ? String(u.value||"").trim() : "";
   return { date: date, utr: utr, given: !!(date && utr), partial: !!(date || utr) && !(date && utr) };
+}
+/* GST paid on its own - 2026-12-04 (client: "allow GST payment update independent of
+   regular payment"). When only the GST Paid Date + GST UTR No. are filled and the fee
+   Transaction Date + UTR No. are both blank, the selected cases get a GST-only payment,
+   whether or not their fee is paid yet. Every selected case must still have GST
+   outstanding. Fee fields filled = the fee payment exactly as before. */
+function apGstOnlyIntent(){
+  const pd=$("apPaymentDate"), pu=$("apUtrNo");
+  const feeBlank = !(pd && String(pd.value||"").trim()) && !(pu && String(pu.value||"").trim());
+  return feeBlank && apGstTxnState().given;
+}
+function apSelectedAllHaveGstOutstanding(){
+  const vendorRaw = apVendorRaw($("apVendor") ? $("apVendor").value : "");
+  const gstApplicable = vendorGstApplicable(vendorRaw);
+  const selected = AP_CASES.filter(function(r){ return AP_SELECTED.has(String(r.ID)); });
+  return selected.length>0 && selected.every(function(r){ return apGstOutstanding(r, gstApplicable)>0; });
 }
 function apSelectionMode(){
   let fee=0, gst=0;
@@ -9717,7 +9887,11 @@ function recalcAccountsPayableTotals(){
   const apMode = apSelectionMode();
   const recordBtn = $("apRecordBtn");
   let ready=false;
-  if(apMode==="gst"){
+  const gstOnlyIntent = (apMode==="fee" || apMode==="mixed") && apGstOnlyIntent();
+  if(gstOnlyIntent){
+    ready = apSelectedAllHaveGstOutstanding();
+    recordBtn.textContent = "Record GST Payment";
+  } else if(apMode==="gst"){
     ready = !!($("apGstPaidDate")&&$("apGstPaidDate").value) && !!($("apGstUtrNo")&&$("apGstUtrNo").value.trim());
     recordBtn.textContent = "Record GST Payment";
   } else if(apMode==="mixed"){
@@ -9728,7 +9902,9 @@ function recalcAccountsPayableTotals(){
     recordBtn.textContent = "Record Payment";
   }
   const mixHint=$("apMixedHint");
-  if(mixHint) mixHint.textContent = apMode==="mixed"
+  if(mixHint) mixHint.textContent = gstOnlyIntent
+    ? (ready ? "Only the GST payment will be recorded (fee Transaction Date and UTR No. are blank). The fee stays unpaid and can be recorded later." : "One or more selected cases have no GST outstanding - deselect them to record a GST-only payment.")
+    : apMode==="mixed"
     ? "Unpaid cases and already-paid (GST outstanding) cases cannot be recorded together — one needs a Zoho Books bill and the other must not create a second one. Select one kind at a time."
     : ((apMode==="fee" && apGstTxnState().partial) ? "Enter both GST Paid Date and GST UTR No. to mark the GST as paid, or leave both blank to pay the fee now and record the GST later." : "");
   recordBtn.disabled=!ready;
@@ -9754,6 +9930,9 @@ async function recordGstOnlyPayment(){
      through the same largest-remainder allocator, so the per-case column sums
      to what was actually remitted. Blank means "the full outstanding amount". */
   const outstanding = selected.map(function(r){ return apGstOutstanding(r, gstApplicable); });
+  // 2026-12-04: GST can now be paid before the fee, so refuse a case with nothing outstanding.
+  const noGst = selected.filter(function(r, i){ return !(outstanding[i]>0); });
+  if(noGst.length){ toast("No GST outstanding on "+noGst.map(caseLabel).join(", ")+" - deselect "+(noGst.length===1?"it":"them")+" to record a GST payment","err"); return; }
   const outstandingTotal = outstanding.reduce(function(a,b){ return a+b; },0);
   const typedEl=$("apGstPaid");
   const typedRaw = typedEl ? String(typedEl.value).trim() : "";
@@ -9765,14 +9944,20 @@ async function recordGstOnlyPayment(){
   for(let i=0;i<selected.length;i++){
     const r=selected[i];
     const already=Number(readVal(r,"GST_Paid"))||0;
+    // GST paid BEFORE the fee (2026-12-04): GST_Payable is normally written by the fee
+    // payment, so store it here when it is still empty - the vendor's GST View shows it.
+    // Only on a case whose fee is NOT paid yet - an already-paid case writes exactly what it did before.
+    const feePaidAlready = String(readVal(r,"Vendor_Payment_Status")).trim().toUpperCase()==="PAID";
+    const gstPayableFill = (feePaidAlready || (Number(readVal(r,"GST_Payable"))||0)>0) ? {} : { GST_Payable: vendorGstPayable(Number(readVal(r,"Vendor_Net_Fee"))||0, gstApplicable) };
     try{
-      await apiUpdateApproval(r.ID, {
+      await apiUpdateApproval(r.ID, Object.assign({
         // Added to whatever was remitted before, not overwritten — a case can
         // be settled across more than one GST payment.
         GST_Paid: Math.round((already+(shares[i]||0))*100)/100,
         GST_Paid_Date: fmtDate(gstDate),
         GST_UTR_No: gstUtr
-      });
+      }, gstPayableFill));
+      if(gstPayableFill.GST_Payable!=null) r.GST_Payable = gstPayableFill.GST_Payable;
       r.GST_Paid = Math.round((already+(shares[i]||0))*100)/100;
       r.GST_Paid_Date = fmtDate(gstDate);
       r.GST_UTR_No = gstUtr;
@@ -9879,12 +10064,17 @@ async function recordVendorPayment(){
        shares not summing to what was actually paid. */
     const gstPaidInputEl = $("apGstPaid");
     const gstPaidTypedVal = gstPaidInputEl && String(gstPaidInputEl.value).trim()!=="" ? (Number(gstPaidInputEl.value)||0) : null;
-    const gstPayableTotal = selected.reduce(function(a,x){ return a+(x.gstPayable||0); }, 0);
+    /* GST may already be (partly) paid on its own - 2026-12-04. Only what is still
+       outstanding is allocated now, and it is ADDED to what was paid before, never
+       overwritten. A case with nothing paid yet behaves exactly as before. */
+    const gstAlready = selected.map(function(x){ return Number(x.r.GST_Paid)||0; });
+    const gstOutstandingList = selected.map(function(x, i){ return Math.max(0, Math.round(((x.gstPayable||0)-gstAlready[i])*100)/100); });
+    const gstPayableTotal = gstOutstandingList.reduce(function(a,b){ return a+b; }, 0);
     /* GST is marked paid only with its own transaction (2026-10-26). Without the
        GST Paid Date + GST UTR No. every share is 0: the GST stays outstanding and
        the case comes back as "GST outstanding" for Record GST Payment later. */
     const gstPaidShares = gstTxn.given
-      ? allocateProportional(selected.map(function(x){ return x.gstPayable; }), gstPaidTypedVal==null ? gstPayableTotal : gstPaidTypedVal)
+      ? allocateProportional(gstOutstandingList, gstPaidTypedVal==null ? gstPayableTotal : gstPaidTypedVal)
       : selected.map(function(){ return 0; });
     console.log("[Get-Rescue] recordVendorPayment: GST payable total", gstPayableTotal, "| GST paid total", (gstPaidTypedVal==null?gstPayableTotal:gstPaidTypedVal), "| per-case shares", gstPaidShares);
     for(const x of selected){
@@ -9912,9 +10102,10 @@ async function recordVendorPayment(){
         // Both written even when zero, so a vendor without a GSTIN records an
         // explicit nil rather than an empty field that reads as "not yet filled".
         GST_Payable: x.gstPayable,
-        GST_Paid: gstPaidShares[selected.indexOf(x)]||0,
+        GST_Paid: Math.round((gstAlready[selected.indexOf(x)]+(gstPaidShares[selected.indexOf(x)]||0))*100)/100,
         // The GST transaction itself, on the cases that actually carry GST - 2026-10-26.
-        ...((gstTxn.given && (x.gstPayable||0)>0) ? { GST_Paid_Date: fmtDate(gstTxn.date), GST_UTR_No: gstTxn.utr } : {}),
+        // Only where GST was still outstanding, so an earlier GST payment's date/UTR is kept (2026-12-04).
+        ...((gstTxn.given && (gstOutstandingList[selected.indexOf(x)]||0)>0) ? { GST_Paid_Date: fmtDate(gstTxn.date), GST_UTR_No: gstTxn.utr } : {}),
         Vendor_Amount_Paid: x.finalPayable,
         // Real bug fixed 2026-09-04, live-confirmed ("Enter a valid date
         // format for Vendor_Payment_Date"): a Zoho Creator Date field needs
@@ -10133,7 +10324,7 @@ function vendorPickerHint(record){
   // explicitly and point at the fix (switch to "Yes" to see everyone,
   // including whichever vendor is being filtered out and why — check the
   // console's own vendorsFor() diagnostic dump for the exact distances).
-  if(vendorsFor(record).length===0) return "No vendors found within "+radius+" km of the breakdown location. Switch “Preferred Vendor?” to “Yes” to see every vendor regardless of distance — check the console for each vendor's own computed distance if one seems closer than this.";
+  if(vendorsFor(record).length===0) return "No vendors found within "+radius+" km of the breakdown location. Switch “Preferred Vendor?” to “Yes” to see every vendor regardless of distance.";
   return "Showing vendors within "+radius+" km (straight-line distance) of the breakdown location, sorted by priority & distance.";
 }
 /* rich option row for the Vendors "+ Add…" dropdown — name, priority,
@@ -10604,6 +10795,12 @@ function assignInviteStatusHtml(){
     /* Nothing picked AND nothing read: a genuinely un-assigned ticket, which
        is the one case that should still show nothing at all. */
     if(!picked.length && !(d && d.read>0)) return "";
+    /* 2026-12-09, Amith: "remove this from all AGENT pages .. leave it visible in operations manager view".
+       This box is only the "no invite record could be read" troubleshooting note. Agents no longer see it;
+       Operations Manager / Super Admin still do, but not on a ticket with 0 vendors selected (nothing to
+       troubleshoot). The normal status list below (Re-invite / Unassign) is unchanged for everyone. */
+    if(!(isSuperAdmin() || IS_OPS_MANAGER)) return "";
+    if(!picked.length) return "";
     return `<div class="form-card" style="margin-top:14px">
       <h3 style="margin:0 0 8px">Vendor Invite Status</h3>
       <div class="va-hint" style="display:block;margin:0;color:var(--muted)">
@@ -12505,7 +12702,7 @@ const INVOICE_NUMBER_FIELD = "Invoice_number";
 /* Invoice date - 2026-11-25 (user): stored on every new invoice; the Closure row stays HIDDEN until the
    client asks to show it - then set SHOW_INVOICE_DATE_ROW = true (nothing else to change). */
 const INVOICE_DATE_FIELD = "Invoice_Date";
-const SHOW_INVOICE_DATE_ROW = false;
+const SHOW_INVOICE_DATE_ROW = true;   // 2026-11-30 (Amith): "invoice date field to be added in closure page"
 /* Books sends yyyy-MM-dd; a Zoho Date field is written as dd-MMM-yyyy (fmtDate). Anything else -> "" (not stored). */
 function invoiceDateForZoho(v){
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(v||"").trim());
@@ -12935,7 +13132,13 @@ function serviceLabelFor(record){
 // amount charged here (the GST-inclusive Booking_Fee or Remaining_Fee) is
 // what gets broken down — no change to what the customer is actually
 // charged, only to what they can see the charge is made of.
+/* 2026-12-07 client: "inside zoho pay - for remaining fee and booking fee - do not show the fee
+   and gst break-up". The payment page now shows only the service label (e.g. "RSR - PUNCTURE
+   TUBELESS TYRE"); the amount charged is unchanged and the Zoho Books invoice keeps its own GST
+   lines. Set to true to show the breakup again. */
+const SHOW_GST_BREAKUP_ON_PAYMENT_LINK = false;
 function paymentLinkDescriptionWithGst(amount, baseLabel){
+  if(!SHOW_GST_BREAKUP_ON_PAYMENT_LINK) return baseLabel||"Service Charge";
   const { serviceCharges, cgst, sgst } = computeGstBreakup(Number(amount)||0);
   const money=(n)=>"₹"+n.toFixed(2);
   return (baseLabel||"Service Charge")+" — Service Charges "+money(serviceCharges)+" + CGST(9%) "+money(cgst)+" + SGST(9%) "+money(sgst)+" = "+money(Number(amount)||0)+" (incl. GST)";
@@ -18631,6 +18834,29 @@ $("assignInviteStatus").addEventListener("click", function(e){
 $("wizLinkCall").onclick=linkCallToTicket;
 $("wizRefresh").onclick=refreshOpenTicket;   // Task Tracker #31
 $("inviteAuditBtn").onclick=loadInviteAudit;
+/* Tracker #26 / #27 (2026-12-08): open a native Zoho report in the portal tab. The Creator
+   SDK's navigateParentURL does it in place; if the SDK refuses, a new tab on the portal is
+   tried, and if that is blocked too the link is shown on screen. Report names as in Zoho. */
+const OPS_REPORT_PORTAL_URL = "https://getrescued.zohocreatorportal.in/";
+function openZohoReport(reportName, label){
+  const hash = "#Report:" + reportName;
+  const fallback = function(why){
+    console.warn("[Get-Rescue] openZohoReport: in-place navigation not available for", reportName, why||"");
+    let w = null;
+    try{ w = window.open(OPS_REPORT_PORTAL_URL + hash, "_blank"); }catch(e){ w = null; }
+    if(!w) toast("Could not open " + label + " automatically - open " + OPS_REPORT_PORTAL_URL + hash + " in your browser", "err");
+  };
+  try{
+    if(window.ZOHO && ZOHO.CREATOR && ZOHO.CREATOR.UTIL && typeof ZOHO.CREATOR.UTIL.navigateParentURL === "function"){
+      const p = ZOHO.CREATOR.UTIL.navigateParentURL({ action:"open", url:hash, window:"same" });
+      if(p && typeof p.catch === "function") p.catch(function(e){ fallback(e); });
+      return;
+    }
+  }catch(e){ fallback(e); return; }
+  fallback("navigateParentURL missing");
+}
+$("callLogsBtn").onclick=function(){ openZohoReport("Call_Log_Report", "Call Logs"); };
+$("attendanceBtn").onclick=function(){ openZohoReport("Attendance_Report", "Attendance"); };
 $("inviteAuditBack").onclick=function(){ showView("dashboard"); };
 $("inviteAuditRefresh").onclick=function(){ INVITE_AUDIT_ROWS=null; loadInviteAudit(); };
 $("iaFilter").addEventListener("input", function(){ renderInviteAudit(); });
@@ -18981,6 +19207,7 @@ async function boot(){
   // cause. Purely additive logging, no behavior change.
   console.log("[Get-Rescue] boot: LOGIN_EMAIL =", JSON.stringify(LOGIN_EMAIL), "| IS_OPS_MANAGER =", IS_OPS_MANAGER);
   $("opsMapBtn").style.display = IS_OPS_MANAGER ? "" : "none";
+  { const tb=$("topbar"); if(tb && tb.classList) tb.classList.toggle("ops-wide", !!IS_OPS_MANAGER); }   // 2026-12-04: wider search for Operations Manager
   // Vendor Accounting Level 1 (2026-09-04) — same gate as Ops Map above.
   $("vendorAcctBtn").style.display = IS_OPS_MANAGER ? "" : "none";
   // VISIBLE TO EVERY AGENT — 2026-10-06, client feedback item 6 ("identify
@@ -18994,7 +19221,17 @@ async function boot(){
   // unresolved risk recorded against it (LOGIN_EMAIL may resolve to the app's
   // own account rather than the portal user), and leaving this dependent on
   // it would mean the table silently vanishes again if that resurfaces.
-  $("inviteAuditBtn").style.display = "";
+  // SUPER ADMIN ONLY - 2026-12-01, client: "Accept/Reject button show only when login email is
+  // accounts@getrescued.in". Same isSuperAdmin() check (SUPER_ADMIN_EMAILS) the closed-ticket editing uses.
+  // Only the button is hidden: the per-ticket Vendor Invite Status panel and the closure page's Rejection
+  // History stay for every agent, and loadInviteAudit() itself is unchanged.
+  // 2026-12-07 client: "The Reject Report button has been removed from the Operations Manager user
+  // type, it needs to be added back" - shown for Operations Manager AND Super Admin; plain agents still not.
+  $("inviteAuditBtn").style.display = (isSuperAdmin() || IS_OPS_MANAGER) ? "" : "none";
+  // Tracker #26 / #27 (2026-12-08): Call Logs + Attendance report buttons, same gate.
+  { const showOpsReports = (isSuperAdmin() || IS_OPS_MANAGER) ? "" : "none";
+    if($("callLogsBtn")) $("callLogsBtn").style.display = showOpsReports;
+    if($("attendanceBtn")) $("attendanceBtn").style.display = showOpsReports; }
   // Vendor Accounting Level 2 (2026-09-04) — same gate as Level 1 above.
   $("accountsPayableBtn").style.display = IS_OPS_MANAGER ? "" : "none";
   // GST export (2026-09-25) — same gate as the three ops buttons above.

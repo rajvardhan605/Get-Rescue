@@ -1,0 +1,214 @@
+string getAgentMasterData(string dataset)
+{
+	/* getAgentMasterData - 2026-12-04
+	   Serves the six master lists the agent app needs (vehicles, vehicle issues,
+	   clients, vendors, technicians, rate master) to Agent / Operations Manager
+	   portal users ONLY, so that the Agent portal profile's own View permission
+	   on those six reports can be removed (hides the menu items AND blocks
+	   direct report URLs / REST reads for that profile) without breaking the
+	   agent app's pickers, vendor ranking and rate-card pricing.
+
+	   This API does NOT change any permission or menu by itself - Deluge has no
+	   task to edit profile permissions or the portal navigation. The restriction
+	   is the profile change described in the setup notes; this API is the safe
+	   data path the agent app uses once that change is made.
+
+	   Input : dataset = vehicles | issues | clients | vendors | technicians | rateMaster | access
+	   Output: JSON text - see the RESPONSE block at the end. Never throws. */
+
+	// ---------------- CONFIG (edit here only) ----------------
+	OWNER = "getrescued";
+	APP = "get-rescue";
+	// Zoho Creator connection created by the app ADMIN (scope ZohoCreator.report.READ).
+	// Reads run as that admin, which is what lets an Agent read a report the
+	// Agent profile itself no longer has View permission on.
+	// Its link name "agent_master_data" is written directly in the
+	// zoho.creator.getRecords call below (Zoho does not accept a variable there).
+	PAGE_SIZE = 200;
+	// Portal profiles allowed to call this API - exact names from Users & Permissions.
+	ALLOWED_PROFILES = List();
+	ALLOWED_PROFILES.add("Agent");
+	ALLOWED_PROFILES.add("Operations Manager");
+	// dataset -> report (the same report names the agent app reads today)
+	REPORTS = Map();
+	REPORTS.put("vehicles","Vehicle_Master_Report");
+	REPORTS.put("issues","Vehicle_Issue_Report");
+	REPORTS.put("clients","Client_Report");
+	REPORTS.put("vendors","Vendors_Report");
+	REPORTS.put("technicians","Technicians_Report");
+	REPORTS.put("rateMaster","Rate_Master_Report");
+	// Fields never sent to agents (the agent app does not use them).
+	// Only datasets listed here are filtered; all others return the report as-is.
+	DROP_FIELDS = Map();
+	clientDrop = List();
+	clientDrop.add("Account_Number");
+	DROP_FIELDS.put("clients",clientDrop);
+	// Pages read per call: 5 x 200 = 1000 records, the same cap the agent app uses.
+	PAGES = List();
+	PAGES.add(1);
+	PAGES.add(2);
+	PAGES.add(3);
+	PAGES.add(4);
+	PAGES.add(5);
+	// ----------------------------------------------------------
+
+	result = Map();
+	try
+	{
+		// ---------- 1. WHO IS CALLING ----------
+		allowed = false;
+		matchedProfile = "";
+		if(zoho.loginuserid == zoho.adminuserid)
+		{
+			allowed = true;
+			matchedProfile = "App Admin";
+		}
+		for each profileName in ALLOWED_PROFILES
+		{
+			if(allowed == false)
+			{
+				try
+				{
+					inProfile = thisapp.permissions.isUserInProfile(profileName);
+					if(inProfile == true)
+					{
+						allowed = true;
+						matchedProfile = profileName;
+					}
+				}
+				catch (profileErr)
+				{
+					info "getAgentMasterData - profile check failed for [" + profileName + "]: " + profileErr.toString();
+				}
+			}
+		}
+		if(allowed == false)
+		{
+			info "getAgentMasterData - DENIED for " + zoho.loginuserid + " (dataset " + dataset + ")";
+			result.put("code","DENIED");
+			result.put("message","Your login is not allowed to read this data.");
+			return result.toString();
+		}
+
+		// ---------- 2. WHICH DATASET ----------
+		key = ifnull(dataset,"").trim();
+		if(key == "access")
+		{
+			// Lets the caller see what it may read, without reading any data.
+			result.put("code","SUCCESS");
+			result.put("profile",matchedProfile);
+			result.put("datasets",REPORTS.keys());
+			return result.toString();
+		}
+		if(key == "")
+		{
+			result.put("code","ERROR");
+			result.put("message","dataset is required: vehicles, issues, clients, vendors, technicians, rateMaster or access");
+			return result.toString();
+		}
+		if(REPORTS.containKey(key) == false)
+		{
+			result.put("code","ERROR");
+			result.put("message","Unknown dataset [" + key + "]. Allowed: vehicles, issues, clients, vendors, technicians, rateMaster, access");
+			return result.toString();
+		}
+		reportName = REPORTS.get(key);
+		dropList = List();
+		if(DROP_FIELDS.containKey(key))
+		{
+			dropList = DROP_FIELDS.get(key);
+		}
+
+		// ---------- 3. READ THE REPORT (as the connection's admin) ----------
+		records = List();
+		done = false;
+		readError = "";
+		for each pageNo in PAGES
+		{
+			if(done == false)
+			{
+				// Connection link name must be written literally - Zoho refuses a variable here.
+				resp = zoho.creator.getRecords(OWNER,APP,reportName,"",pageNo,PAGE_SIZE,"agent_master_data");
+				respCode = "";
+				if(resp != null)
+				{
+					respCode = ifnull(resp.get("code"),"").toString();
+				}
+				if(respCode == "3000")
+				{
+					pageData = resp.get("data");
+					if(pageData == null)
+					{
+						done = true;
+					}
+					else
+					{
+						if(dropList.size() > 0)
+						{
+							for each rec in pageData
+							{
+								for each dropName in dropList
+								{
+									if(rec.containKey(dropName))
+									{
+										rec.remove(dropName);
+									}
+								}
+								records.add(rec);
+							}
+						}
+						else
+						{
+							records.addAll(pageData);
+						}
+						if(pageData.size() < PAGE_SIZE)
+						{
+							done = true;
+						}
+					}
+				}
+				else
+				{
+					// 9280 = no records (an empty report, or the page after the last one)
+					done = true;
+					if(respCode != "9280")
+					{
+						if(pageNo == 1)
+						{
+							readError = "Zoho refused the read of " + reportName + ": " + ifnull(resp,"no response").toString();
+						}
+						else
+						{
+							info "getAgentMasterData - stopped at page " + pageNo + " of " + reportName + ": " + ifnull(resp,"no response").toString();
+						}
+					}
+				}
+			}
+		}
+		if(readError != "")
+		{
+			info "getAgentMasterData - " + readError;
+			result.put("code","ERROR");
+			result.put("message",readError);
+			return result.toString();
+		}
+
+		// ---------- RESPONSE ----------
+		result.put("code","SUCCESS");
+		result.put("dataset",key);
+		result.put("report",reportName);
+		result.put("profile",matchedProfile);
+		result.put("count",records.size());
+		result.put("data",records);
+		return result.toString();
+	}
+	catch (mainErr)
+	{
+		info "getAgentMasterData - exception: " + mainErr.toString();
+		result.put("code","ERROR");
+		result.put("message","Exception: " + mainErr.toString());
+		return result.toString();
+	}
+	// Zoho requires a final return outside try/catch, even though every path above returns.
+	return result.toString();
+}

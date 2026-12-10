@@ -1439,6 +1439,30 @@ invoiceURL="";
 		{
 			info "onDemandInvoicing - invoice PDF could NOT be attached (non-fatal; the invoice exists in Books and its link is still returned). Most likely the Invoice_PDF File Upload field does not exist on Create_Case yet: " + pdfEx.toString();
 		}
+		/* INVOICE NUMBER SAVED SERVER-SIDE - 2026-12-06 (client: INVOICE_NUMBER empty in Airtable while
+		   INVOICE_DATE and INVOICE_LINK arrive). The agent app writes Invoice_number through
+		   Agent_Ticket_Report, and Zoho silently drops a report write for a field not in that report's
+		   layout, so the number could be lost with no error. A direct record write here does not depend
+		   on any report. Main invoice only (a "-BF" / "-RF" fee invoice never touches it), own guard,
+		   non-fatal: the invoice and this reply are unaffected if it fails. */
+		try
+		{
+			refText = ifnull(referenceNumberResolved,"").toString();
+			numText = ifnull(invoice_number,"").toString().trim();
+			if(numText != "" && refText.contains("-BF") == false && refText.contains("-RF") == false && ifnull(recordId,"").trim() != "")
+			{
+				numRec = Create_Case[ID == recordId.trim().toLong()];
+				if(numRec != null)
+				{
+					numRec.Invoice_number = numText;
+					info "onDemandInvoicing - Invoice_number " + numText + " saved on ticket " + recordId;
+				}
+			}
+		}
+		catch (numSaveEx)
+		{
+			info "onDemandInvoicing - Invoice_number could NOT be saved on the ticket (non-fatal; the invoice is fine): " + numSaveEx.toString();
+		}
 		// payments_recorded added 2026-09-14 — lets the widget (and anyone
 		// reading the console) see at a glance whether 0/1/2 of the collected
 		// payments actually made it onto the invoice, without having to open
