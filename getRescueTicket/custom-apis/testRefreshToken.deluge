@@ -1,0 +1,94 @@
+string testRefreshToken(string recordId)
+{
+	// 2026-12-13 - DIAGNOSTIC ONLY. Changes nothing (read-only).
+	// Checks, step by step, inside Zoho itself:
+	//   STEP 1 - can this function make an outside call at all (webhook limit)?
+	//   STEP 2 - does the refresh token give an access token?
+	//   STEP 3 - can that token read a ticket through the Creator Data API?
+	// It uses 2 external calls per run. Run it ONCE, not repeatedly.
+	//
+	// BEFORE SAVING IN ZOHO: copy the three values below from the
+	// submitCustomerLocation function in Zoho (same ZC_CLIENT_ID,
+	// ZC_CLIENT_SECRET, ZC_REFRESH_TOKEN). Never commit the real values here.
+	// The token itself is never printed or returned.
+	ZC_CLIENT_ID = "PASTE_CLIENT_ID_IN_ZOHO_ONLY";
+	ZC_CLIENT_SECRET = "PASTE_CLIENT_SECRET_IN_ZOHO_ONLY";
+	ZC_REFRESH_TOKEN = "PASTE_REFRESH_TOKEN_IN_ZOHO_ONLY";
+	ZC_RECORD_URL_BASE = "https://www.zohoapis.in/creator/v2.1/data/getrescued/get-rescue/report/Agent_Ticket_Report/";
+	result = Map();
+	result.put("step1_outside_call", "NOT RUN");
+	result.put("step2_token", "NOT RUN");
+	result.put("step3_read_ticket", "NOT RUN");
+	zcAccessToken = "";
+	info "========== testRefreshToken ==========";
+	try
+	{
+		tokenResp = invokeurl
+		[
+			url :"https://accounts.zoho.in/oauth/v2/token?refresh_token=" + ZC_REFRESH_TOKEN + "&client_id=" + ZC_CLIENT_ID + "&client_secret=" + ZC_CLIENT_SECRET + "&grant_type=refresh_token"
+			type :POST
+		];
+		result.put("step1_outside_call", "OK - Zoho allowed the outside call");
+		info "STEP 1 OK - outside call allowed";
+		tokenValue = tokenResp.get("access_token");
+		if(tokenValue == null)
+		{
+			tokenErr = ifnull(tokenResp.get("error"),"").toString();
+			result.put("step2_token", "FAILED - no access token. Zoho said: " + tokenErr);
+			info "STEP 2 FAILED - " + tokenErr;
+		}
+		else
+		{
+			zcAccessToken = tokenValue.toString();
+			result.put("step2_token", "OK - refresh token is valid. Scope: " + ifnull(tokenResp.get("scope"),"").toString());
+			info "STEP 2 OK - access token received (not shown)";
+		}
+	}
+	catch (tokenCallErr)
+	{
+		result.put("step1_outside_call", "BLOCKED - " + tokenCallErr.toString());
+		info "STEP 1 BLOCKED - " + tokenCallErr.toString();
+	}
+	if(zcAccessToken != "")
+	{
+		if(ifnull(recordId,"").trim() == "")
+		{
+			result.put("step3_read_ticket", "SKIPPED - no recordId given");
+		}
+		else
+		{
+			try
+			{
+				getResp = invokeurl
+				[
+					url :ZC_RECORD_URL_BASE + recordId.trim()
+					type :GET
+					headers:{"Authorization":"Bearer " + zcAccessToken}
+				];
+				getCode = ifnull(getResp.get("code"),"").toString();
+				if(getCode == "3000")
+				{
+					caseId = "";
+					getData = getResp.get("data");
+					if(getData != null)
+					{
+						caseId = ifnull(getData.get("Case_ID"),"").toString();
+					}
+					result.put("step3_read_ticket", "OK - ticket read (" + caseId + ")");
+				}
+				else
+				{
+					result.put("step3_read_ticket", "FAILED - code " + getCode + " " + ifnull(getResp.get("message"),"").toString());
+				}
+				info "STEP 3 - code " + getCode;
+			}
+			catch (readCallErr)
+			{
+				result.put("step3_read_ticket", "BLOCKED - " + readCallErr.toString());
+				info "STEP 3 BLOCKED - " + readCallErr.toString();
+			}
+		}
+	}
+	info result.toString();
+	return result.toString();
+}

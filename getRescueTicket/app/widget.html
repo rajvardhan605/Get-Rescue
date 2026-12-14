@@ -3309,7 +3309,9 @@ const STAGES = [
     // officeRoundTripLegs() (confirmed live write point in vendorTicket's own
     // Work Completed/Cx Reject actions); nothing computes them when the agent
     // is filling this in manually instead, so real editable inputs here.
-    { n:"Roundtrip_Distance", l:"Round-Trip Distance (km)", t:"number", readonly:(s)=>!acceptanceIsAgentManual(s), closureHide:true },   // 94 #8: shown read-only on vendor-run jobs; 82.1 #4: closure shows it under Distance & ETA
+    // Tracker #29 (2026-12-11, Amith): read-only on this WIP page for agent-run jobs too (it was editable
+    // there). The value is still computed automatically and still sent unchanged; the closure page keeps its own copy.
+    { n:"Roundtrip_Distance", l:"Round-Trip Distance (km)", t:"number", readonly:true, closureHide:true },   // 94 #8: shown read-only on vendor-run jobs; 82.1 #4: closure shows it under Distance & ETA
     // closureHide:true on Office_To_Mechanic/Breakdown_To_Office (2026-09-11,
     // Task Tracker PDF items 23/24 — "field not needed to be displayed" on
     // the closure page). Mechanic_To_Breakdown is NOT in that removal list —
@@ -3418,7 +3420,9 @@ const STAGES = [
        vendor apps have written this at Accept since August; nothing displayed it.
        Read-only: it is the odometer as the driver recorded it, not an agent entry.
        Distinct from Odometer_reading_at_Reached_Location on the Reach step. */
-    { n:"Odometer_Reading", l:"Truck Start Reading", t:"number", readonly:true },
+    // Tracker #31 (2026-12-11, Amith): editable when the agent accepts on behalf of the vendor; still read-only
+    // when the driver's own app ran the job (the driver's recorded reading is never overwritten).
+    { n:"Odometer_Reading", l:"Truck Start Reading", t:"number", readonly:(s)=>!acceptanceIsAgentManual(s) },
     // closureHide:true — see `acceptance`'s own matching comment on its ETA field.
     { n:"ETA_TOW", l:"ETA to Breakdown (mins)", t:"number", readonly:(s)=>!acceptanceIsAgentManual(s) || hasRealEta(s.ETA_TOW), closureHide:true },
     { n:"_ExpectedArrival", l:"Expected Arrival Time", t:"computed", compute:expectedArrivalTime, emptyHint:"Not available yet — needs an Accept time and ETA.", full:true }
@@ -3619,7 +3623,11 @@ const STAGES = [
     // stamped automatically by the vendor/driver's own vehiclePicked() action
     // at this exact step (confirmed live write point in vendorTicket) —
     // Agent-entering-mode only, same reasoning as this stage's own siblings above.
-    { n:"Pickup_Time", l:"Vehicle Picked Up Time", t:"datetime", readonly:(s)=>!acceptanceIsAgentManual(s), req:(s)=>agentStepDue(s, ["RSP ON THE WAY","LOADING"]) && !fieldFilled(s.Rejection_Reason) },   // 82.5 #2
+    /* Tracker #32 (2026-12-11, Amith): on an agent-run job, once a Cx Rejection Reason is chosen the
+       picked-up time is hidden and only Completion Time shows. A hidden field is left out of the save, so a
+       time already stored is kept. closureAlways: the closure page still lists it as before. */
+    { n:"Pickup_Time", l:"Vehicle Picked Up Time", t:"datetime", readonly:(s)=>!acceptanceIsAgentManual(s), req:(s)=>agentStepDue(s, ["RSP ON THE WAY","LOADING"]) && !fieldFilled(s.Rejection_Reason),
+      when:(s)=>!(acceptanceIsAgentManual(s) && fieldFilled(s.Rejection_Reason)), closureAlways:true },   // 82.5 #2
     /* 82.3 #9 (2026-11-02): a CX reject at Loading ends the job here, so its Completion Time is entered
        here; shown only once a CX Reject Reason is chosen. The vendor apps stamp the same field. */
     { n:"RSP_Completion_Time", l:"Completion Time", t:"datetime", readonly:(s)=>!acceptanceIsAgentManual(s),
@@ -3695,7 +3703,9 @@ const STAGES = [
     // this exact step via calc4PointRoundtrip() (confirmed live write point
     // in vendorTicket). Agent-entering-mode only, same reasoning as `wip`'s
     // own RSR copy of these four fields.
-    { n:"Roundtrip_Distance", l:"Round-Trip Distance (km)", t:"number", readonly:(s)=>!acceptanceIsAgentManual(s) },   // 94.1 #8 / 82.4 #5: shown on vendor-run jobs too
+    // Tracker #30 (2026-12-11, Amith): read-only on the Reached Drop page for agent-run jobs too. Still computed
+    // automatically (#121 rewrite, confirmation), and the closure page keeps its editable Distance & ETA copy.
+    { n:"Roundtrip_Distance", l:"Round-Trip Distance (km)", t:"number", readonly:true },   // 94.1 #8 / 82.4 #5: shown on vendor-run jobs too
     // closureHide:true on Office_To_Mechanic/Breakdown_To_Office (2026-09-11,
     // Task Tracker PDF items 23/24 — "field not needed to be displayed" on
     // the closure page). Mechanic_To_Breakdown is NOT in that removal list —
@@ -13555,6 +13565,18 @@ async function autoPromoteScheduledTickets(recs){
    every condition re-checked on the fresh copy, one attempt per ticket per page
    session. */
 const AUTO_READY_SEND_CONFIRMATION = true;   // true = option 1 (send), false = option 2 (silent)
+/* Tracker #28 (2026-12-11, Amith): "currently when customer is sharing the breakdown location through his
+   zoho link, immediately the 'confirmation' message [all tickets] and 'cancellation' policy message [on
+   demand tickets] is getting triggered. i want it to get triggered when the agent clicks on the 'save'
+   button on the location page".
+
+   This automatic move (paid + location in -> READY / SCHEDULED, with SEND 5/6 + SEND 7) is the ONLY place
+   that sends them without an agent click: the customer page and the payment webhook never send either
+   message. So it is switched off. The ticket now stays in its current status until the agent opens it
+   and clicks Save on the Location page; that save moves it to READY / SCHEDULED and sends both messages
+   through the same sendStatusMilestoneMessages() (SEND 7 still ON DEMAND only).
+   true = the old behaviour (moves and sends on its own as soon as the customer shares the location). */
+const AUTO_READY_ON_CUSTOMER_LOCATION = false;
 const AUTO_READY_FROM = ["SERVICE FEE QUOTE","BOOKING FEE PENDING","LOCATION REQUEST","LOCATION PENDING"];
 const AUTO_READY_TRIED = new Set();
 function autoReadyEligible(r){
@@ -13567,6 +13589,7 @@ function autoReadyEligible(r){
   return feeSettled && locationReady(r);
 }
 async function autoPromoteReadyTickets(recs){
+  if(!AUTO_READY_ON_CUSTOMER_LOCATION) return;   // Tracker #28: the agent's Location-page Save moves the ticket and sends
   const quoteStep = STAGES.find(function(x){ return x.key==="quote"; });
   const locStep = STAGES.find(function(x){ return x.key==="locations"; });
   if(!quoteStep || !locStep || !LOGIN_EMAIL) return;
@@ -14154,6 +14177,19 @@ function showView(v){
    drifting with every re-render. Reset on every newTicket(); left alone when
    an existing ticket is opened, where the real Added_Time takes over. */
 let NEW_TICKET_CREATED_AT = null;
+/* Tracker #33/#34 (2026-12-11, Amith): "the creation time must be the time that the ticket was first created
+   and saved. currently it is picking the time that the page was first opened". NEW_TICKET_CREATED_AT was only
+   stamped in newTicket() (page open), so an agent who took 10 minutes to fill the page got a creation time and
+   a NOW service time (creation + 30 min) 10 minutes too early. This re-stamps it to "now" for a ticket that is
+   NOT saved yet; saveStep() calls it right before the first save, so the service time written is save + 30 min.
+   A saved ticket (state.recordId set) is never touched - it reads Zoho's own Added_Time. WhatsApp / website
+   tickets are saved by the server, so they are unaffected. */
+function restampUnsavedTicketCreation(){
+  if(state.recordId) return;
+  NEW_TICKET_CREATED_AT = new Date();
+  state.record.Added_Time = fmtDateTime12(NEW_TICKET_CREATED_AT);
+  state.record.Computed_Service_Time = computeServiceTime(state.record);
+}
 function newTicket(){
   state.record={}; state.files={}; state.recordId=null; state.editing=false;
   /* Seed the two read-only time fields for display. Added_Time is
@@ -15763,7 +15799,10 @@ function wireField(f,id){
          safe because computeServiceTime() anchors on the ticket's own Added_Time
          and returns the same answer every time. Display only - extra() still does
          the writing. */
-      if(f.n==="Time_of_service") state.record.Computed_Service_Time = computeServiceTime(state.record);
+      if(f.n==="Time_of_service"){
+        if(!state.recordId) restampUnsavedTicketCreation();   // Tracker #33/#34: an unsaved ticket shows the current time, not page-open time
+        state.record.Computed_Service_Time = computeServiceTime(state.record);
+      }
       if(RERENDER.indexOf(f.n)>=0){ collectStep(false); rerenderCurrentView(); }
     };
     opts.forEach((o,i)=>{
@@ -16586,6 +16625,8 @@ let editingField=null;
 // live vendor-app data mid-flow) — this override only applies to editing
 // FROM the closure summary, via openFieldEditor() below.
 const CLOSURE_ALWAYS_EDITABLE_FIELDS=["Payment_Method_Final","Payment_received","Upload_Photo_of_receipt"];
+// Tracker #35 (2026-12-11): every photo field on the closure page accepts new uploads (see openFieldEditor). false = old rules.
+const CLOSURE_PHOTO_UPLOAD_ALWAYS = true;
 /* How many photos this field would lose, and whether there is anything to
    lose. state.files holds a photo picked in this editor that has not been
    uploaded yet; state.record holds whatever is already on the ticket. */
@@ -16677,12 +16718,20 @@ function openFieldEditor(fieldName){
      read-only (readonly:true: timestamps, calculated figures) stay locked. */
   const superEdit = superAdminClosureEdit();
   if(superEdit) editingField = Object.assign({},base,{readonly: base.readonly===true});
+  /* Tracker #35 (2026-12-11, Amith): "On closure page, for all agents, for all tickets (vendor accept or
+     agent accept), pls allow upload of more photos in every photo field. right now ... 'new file' field is
+     disabled". Every photo field opened from the closure page now takes a new upload, whoever ran the job.
+     Only ADDING is unlocked: the Remove-photo button keeps its old rules (it gets the field as it was before
+     this unlock), and an already-CLOSED ticket stays locked for everyone except the super admin, as before.
+     A photo picked here is uploaded straight away (wireField), exactly like on the wizard steps. */
+  const photoRemoveRulesField = editingField;
+  if(CLOSURE_PHOTO_UPLOAD_ALWAYS && editingField.t==="file" && (!state.closureReadOnly || superEdit)) editingField = Object.assign({},editingField,{readonly:false});
   $("fieldModalTitle").textContent=f.l||f.n;
   const body=$("fieldModalBody"); body.innerHTML="";
   body.appendChild(buildField(editingField));
   // Photo delete — client item 21, 2026-10-05. No-ops for every non-file
   // field and for a file field that has nothing in it.
-  appendPhotoRemoveControl(body, editingField);
+  appendPhotoRemoveControl(body, photoRemoveRulesField);
   $("fieldModalSave").style.display = (state.closureReadOnly && !superEdit) ? "none" : "";
   $("fieldModalCancel").textContent = (state.closureReadOnly && !superEdit) ? "Close" : "Cancel";
   $("fieldModal").classList.add("on");
@@ -17367,6 +17416,7 @@ async function saveStep(advance){
   const chk=collectStep(true);
   if(!chk.ok){ toast("Please fill: "+chk.missing,"err"); return; }
   setPath();
+  if(!state.recordId) restampUnsavedTicketCreation();   // Tracker #33/#34: creation time = first save, not page open
   const payload=buildPayload(step);
   console.log("[Get-Rescue] saving step:", step.title, "| Status ->", payload[CONFIG.stageField], "| full payload:", payload, "| Vehicle_Issue:", payload.Vehicle_Issue);
   // Targeted diagnostic (2026-08-11, user-reported live: "Agent Entering on

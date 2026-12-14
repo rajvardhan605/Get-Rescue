@@ -7,6 +7,15 @@ string getCallbackStatus(string data, string ucid, string callbackId)
 		ZC_REFRESH_TOKEN = "1000.d2f6cd9b1791fa37a9186de30fb92110.8722433e62d21b551cdfa178b8113ad5";
 		ZC_CALLLOG_URL_BASE = "https://www.zohoapis.in/creator/v2.1/data/getrescued/get-rescue/report/Call_Log_Report/";
 		ZC_CALLLOG_FORM_URL = "https://www.zohoapis.in/creator/v2.1/data/getrescued/get-rescue/form/Call_Log";
+		/* NATIVE WRITE - 2026-12-12 (Amith: "all calls are answered on Ozonetel ... on Zoho it is showing wrong info",
+		   Call_Log rows stuck at RINGING). The row was always FOUND natively below, but then read and written through the
+		   Creator REST API (token + GET + PATCH via Call_Log_Report). Live log for UCID 11269174384262960: the REST GET
+		   said 9290 "record ID ... non-existent" and both PATCHes 3100 "No Data Available" for the very row the native
+		   search had just found, so nothing was written. REST also costs 2-5 external calls per phone call (500/day limit)
+		   and depends on the shared refresh token.
+		   "yes" = read and write the matched row directly in Deluge (no token, no external calls, no report in between).
+		   Matching, field values, history text and the JSON replies are unchanged. "no" = the old REST path, untouched. */
+		NATIVE_CALLLOG_WRITE = "yes";
 		info "========== OZONETEL CALLBACK RECEIVED ==========";
 		info "  Time       : " + zoho.currenttime;
 		info "  ucid param = [" + ifnull(ucid,"(null)") + "]";
@@ -305,6 +314,9 @@ string getCallbackStatus(string data, string ucid, string callbackId)
 		}
 		info "  resolvedPhone (last 10) = [" + resolvedPhone + "]";
 
+		zcAccessToken = "";
+		if(NATIVE_CALLLOG_WRITE != "yes")
+		{
 		tokenResp = invokeurl
 		[
 			url :"https://accounts.zoho.in/oauth/v2/token?refresh_token=" + ZC_REFRESH_TOKEN + "&client_id=" + ZC_CLIENT_ID + "&client_secret=" + ZC_CLIENT_SECRET + "&grant_type=refresh_token"
@@ -315,6 +327,11 @@ string getCallbackStatus(string data, string ucid, string callbackId)
 		{
 			info "  TOKEN FAILED - no access_token returned. Raw response: " + tokenResp.toString();
 			return "{\"code\": \"SUCCESS\", \"result\": \"TOKEN_FAILED\", \"updated\": false, \"message\": \"Could not get an access token from the refresh token, so nothing was written. See this Custom API execution log for the raw response.\"}";
+		}
+		}
+		else
+		{
+			info "  NATIVE_CALLLOG_WRITE = yes - no access token needed (the row is read and written directly in Deluge).";
 		}
 		// Set when the row was found under an id OTHER than the one this callback
 		// calls the UCID - 2026-10-10. Recorded in the history line below so the
@@ -523,6 +540,38 @@ string getCallbackStatus(string data, string ucid, string callbackId)
 			{
 				info "  No ticket carries this phone number. The row is created unlinked either way - the RSID is attached at step 2.";
 			}
+			/* NATIVE create - same row the REST create below makes (Phone_Number + UCID; Call_Direction and the rest
+			   are written by the update step further down, which always runs after a create). Same insert shape as
+			   recordRingingCall. */
+			if(NATIVE_CALLLOG_WRITE == "yes")
+			{
+				nativeNewId = "";
+				try
+				{
+					nativeInsertId = insert into Call_Log
+					[
+						Phone_Number=resolvedPhone
+						UCID=resolvedUcid
+					];
+					nativeNewId = nativeInsertId.toString();
+				}
+				catch (nativeCreateErr)
+				{
+					info "  NATIVE CREATE threw: " + nativeCreateErr.toString();
+					nativeNewId = "";
+				}
+				if(nativeNewId == "" || nativeNewId == "null")
+				{
+					info "  CREATE FAILED (native) - could not add a Call_Log row for this call. Nothing recorded.";
+					return "{\"code\": \"SUCCESS\", \"result\": \"CREATE_FAILED\", \"updated\": false, \"ucid\": \"" + resolvedUcid + "\", \"phone\": \"" + resolvedPhone + "\", \"message\": \"No Call_Log row matched this callback and the native insert into Call_Log failed. See this Custom API execution log. Setting NATIVE_CALLLOG_WRITE to no restores the old REST create.\"}";
+				}
+				logRecId = nativeNewId;
+				createdNewRow = true;
+				info "  Created Call_Log " + logRecId + " for this call (native insert).";
+			}
+		}
+		if(logRecId == "")
+		{
 			createMap = Map();
 			createMap.put("Phone_Number",resolvedPhone);
 			if(resolvedUcid != "")
@@ -670,6 +719,22 @@ string getCallbackStatus(string data, string ucid, string callbackId)
 		}
 
 		existingHistory = "";
+		if(NATIVE_CALLLOG_WRITE == "yes")
+		{
+			try
+			{
+				for each histRow in Call_Log[ID == logRecId.toLong()]
+				{
+					existingHistory = ifnull(histRow.Call_Callback_History,"").toString();
+				}
+			}
+			catch (nativeHistErr)
+			{
+				info "  Native read of the existing history threw (non-fatal, this callback will simply start a fresh history): " + nativeHistErr.toString();
+			}
+		}
+		else
+		{
 		try
 		{
 			readBackResp = invokeurl
@@ -697,6 +762,7 @@ string getCallbackStatus(string data, string ucid, string callbackId)
 		catch (readBackEx)
 		{
 			info "  Read-back of the existing history threw (non-fatal): " + readBackEx.toString();
+		}
 		}
 		historyLine = "--- " + zoho.currenttime.toString("dd-MMM-yyyy hh:mm:ss a") + " ---";
 		if(resolvedUcid != "")
@@ -796,6 +862,103 @@ string getCallbackStatus(string data, string ucid, string callbackId)
 			rowMode = "created";
 		}
 		writtenMode = "none";
+		/* NATIVE WRITE - see NATIVE_CALLLOG_WRITE at the top. Writes exactly the keys fullFieldMap holds (the same
+		   values the REST PATCH sent); a key that is not in the map is not touched, so nothing already on the row
+		   is blanked. All these Call_Log fields are text (Call_Direction a dropdown, Call_Flow / history multi-line). */
+		if(NATIVE_CALLLOG_WRITE == "yes")
+		{
+			nativeWrote = false;
+			nativeErrText = "";
+			try
+			{
+				for each natRow in Call_Log[ID == logRecId.toLong()]
+				{
+					if(fullFieldMap.containKey("UCID"))
+					{
+						natRow.UCID = fullFieldMap.get("UCID").toString();
+					}
+					if(fullFieldMap.containKey("Call_Status"))
+					{
+						natRow.Call_Status = fullFieldMap.get("Call_Status").toString();
+					}
+					if(fullFieldMap.containKey("Call_Duration"))
+					{
+						natRow.Call_Duration = fullFieldMap.get("Call_Duration").toString();
+					}
+					if(fullFieldMap.containKey("Call_Outcome"))
+					{
+						natRow.Call_Outcome = fullFieldMap.get("Call_Outcome").toString();
+					}
+					if(fullFieldMap.containKey("Call_Direction"))
+					{
+						natRow.Call_Direction = fullFieldMap.get("Call_Direction").toString();
+					}
+					if(fullFieldMap.containKey("Call_Start_Time"))
+					{
+						natRow.Call_Start_Time = fullFieldMap.get("Call_Start_Time").toString();
+					}
+					if(fullFieldMap.containKey("Call_End_Time"))
+					{
+						natRow.Call_End_Time = fullFieldMap.get("Call_End_Time").toString();
+					}
+					if(fullFieldMap.containKey("Time_To_Answer"))
+					{
+						natRow.Time_To_Answer = fullFieldMap.get("Time_To_Answer").toString();
+					}
+					if(fullFieldMap.containKey("Total_Duration"))
+					{
+						natRow.Total_Duration = fullFieldMap.get("Total_Duration").toString();
+					}
+					if(fullFieldMap.containKey("Agent_Name"))
+					{
+						natRow.Agent_Name = fullFieldMap.get("Agent_Name").toString();
+					}
+					if(fullFieldMap.containKey("Audio_File_URL"))
+					{
+						natRow.Audio_File_URL = fullFieldMap.get("Audio_File_URL").toString();
+					}
+					if(fullFieldMap.containKey("Conference_Audio_URL"))
+					{
+						natRow.Conference_Audio_URL = fullFieldMap.get("Conference_Audio_URL").toString();
+					}
+					if(fullFieldMap.containKey("Conference_Duration"))
+					{
+						natRow.Conference_Duration = fullFieldMap.get("Conference_Duration").toString();
+					}
+					if(fullFieldMap.containKey("Transferred_To"))
+					{
+						natRow.Transferred_To = fullFieldMap.get("Transferred_To").toString();
+					}
+					if(fullFieldMap.containKey("Call_Flow"))
+					{
+						natRow.Call_Flow = fullFieldMap.get("Call_Flow").toString();
+					}
+					if(fullFieldMap.containKey("Call_Callback_History"))
+					{
+						natRow.Call_Callback_History = fullFieldMap.get("Call_Callback_History").toString();
+					}
+					nativeWrote = true;
+				}
+			}
+			catch (nativeWriteErr)
+			{
+				nativeErrText = nativeWriteErr.toString();
+				info "  NATIVE WRITE threw: " + nativeErrText;
+			}
+			info "===============================================";
+			if(nativeWrote)
+			{
+				writtenMode = "native";
+				info "  WRITE OK (native) - Call_Log " + logRecId + " updated with " + fullFieldMap.size() + " fields, history appended.";
+				return "{\"code\": \"SUCCESS\", \"result\": \"UPDATED\", \"updated\": true, \"row\": \"" + rowMode + "\", \"written\": \"" + writtenMode + "\", \"recordId\": \"" + logRecId + "\", \"fields_written\": " + fullFieldMap.size() + ", \"message\": \"Call_Log row updated directly in Deluge (no REST, no token).\"}";
+			}
+			if(nativeErrText == "")
+			{
+				nativeErrText = "no Call_Log row with ID " + logRecId + " was found to update";
+			}
+			nativeErrSafe = nativeErrText.replaceAll("\"","'");
+			return "{\"code\": \"SUCCESS\", \"result\": \"WRITE_FAILED\", \"updated\": false, \"recordId\": \"" + logRecId + "\", \"native_error\": \"" + nativeErrSafe + "\", \"message\": \"A Call_Log row was matched and the callback was parsed, but the native write failed. native_error above says why. Setting NATIVE_CALLLOG_WRITE to no restores the old REST write.\"}";
+		}
 		patchBody = Map();
 		patchBody.put("data",fullFieldMap);
 		patchDiag = "";
