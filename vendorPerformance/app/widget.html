@@ -700,6 +700,60 @@ async function refresh(){
 }
 $("filterRange").onchange = refresh;
 
+/* ---------- One-call load - 2026-12-16 (API usage, fix 3) ----------
+   getVendorPerformanceData returns tickets + this vendor's rejection-log rows + the
+   getMyInviteOutcomes reply in ONE Custom API call (the old route is 3 Custom API calls
+   and 4 external calls). The server takes the vendor from the login, not from vendorId.
+   A good reply is kept in sessionStorage for VP_CACHE_MS, so reopening the page or
+   changing the period within 15 minutes costs no call. Any failure returns null and boot()
+   falls back to the old three calls (logged to the console). USE_VP_BUNDLE = false turns
+   the new route off. */
+const USE_VP_BUNDLE = true;
+const VP_CACHE_MS = 15*60*1000;
+function vpCacheKey(vid){ return "grVendorPerf:v1:"+String(vid)+":"+String(LOGIN_EMAIL||"").trim().toLowerCase(); }
+function vpCacheRead(vid){
+  try{
+    const txt = sessionStorage.getItem(vpCacheKey(vid)); if(!txt) return null;
+    const c = JSON.parse(txt);
+    if(!c || !c.at || (Date.now()-c.at) >= VP_CACHE_MS || !c.bundle) return null;
+    return c;
+  }catch(e){ return null; }
+}
+function vpCacheWrite(vid, bundle){
+  try{ sessionStorage.setItem(vpCacheKey(vid), JSON.stringify({ at:Date.now(), bundle:bundle })); }catch(e){ /* storage full or blocked: just no cache */ }
+}
+let VP_BUNDLE_FAIL_REASON = "";
+async function loadVendorPerformanceBundle(vid){
+  VP_BUNDLE_FAIL_REASON = "";
+  if(!USE_VP_BUNDLE){ VP_BUNDLE_FAIL_REASON = "USE_VP_BUNDLE is off"; return null; }
+  const cached = vpCacheRead(vid);
+  if(cached){ console.log("[GR-VendorPerf] getVendorPerformanceData: using the copy loaded "+Math.round((Date.now()-cached.at)/60000)+" min ago (no call)."); return cached.bundle; }
+  const fn = resolve("invokeCustomApi");
+  if(!fn){ VP_BUNDLE_FAIL_REASON = "invokeCustomApi unavailable"; return null; }
+  try{
+    const res = await fn({ api_name:"getVendorPerformanceData", workspace_name:"getrescued", http_method:"POST", content_type:"application/json", payload:{ vendorId:String(vid) } });
+    let data = res;
+    if(data && typeof data.result==="string"){
+      try{ data = JSON.parse(data.result); }catch(e){ VP_BUNDLE_FAIL_REASON = "unreadable reply"; return null; }
+    }
+    if(!data || data.code!=="SUCCESS" || !Array.isArray(data.tickets) || !Array.isArray(data.rejections)){
+      VP_BUNDLE_FAIL_REASON = String((data&&data.message)||(res&&res.message)||"no data returned");
+      return null;
+    }
+    const inv = data.invites || null;
+    const invOk = !!(inv && inv.code==="SUCCESS" && Array.isArray(inv.rows));
+    const bundle = { tickets:data.tickets, rejections:data.rejections, inviteRows: invOk ? inv.rows : null,
+                     inviteFail: invOk ? "" : ("getMyInviteOutcomes: "+String((inv&&inv.message)||"no rows returned")) };
+    if(data.truncated) console.warn("[GR-VendorPerf] getVendorPerformanceData: ticket list was cut at the server cap ("+data.ticketCount+") - older cases in Last Month may be missing.");
+    if(data.rejectionsNote) console.warn("[GR-VendorPerf] getVendorPerformanceData: "+data.rejectionsNote);
+    console.log("[GR-VendorPerf] getVendorPerformanceData: "+data.tickets.length+" ticket(s) since "+data.since+", "+data.rejections.length+" rejection row(s), invites "+(invOk ? inv.rows.length+" case(s)" : "NOT available")+" (vendor identified by "+data.verifiedBy+").");
+    if(invOk) vpCacheWrite(vid, bundle);   // a reply with a failed invites part is not kept, so the next open tries again
+    return bundle;
+  }catch(e){
+    VP_BUNDLE_FAIL_REASON = String((e&&(e.message||e.responseText||e.code))||e||"call failed").slice(0,160);
+    return null;
+  }
+}
 async function boot(){
   let tries=0;
   while(!resolve("getRecords") && tries<40){ await new Promise(function(r){ setTimeout(r,200); }); tries++; }
@@ -736,11 +790,19 @@ async function boot(){
        resolveVendorRecord() above still uses apiGetReport for
        My_Availability_Vendor — that one is self-scoped and readable by the
        portal profile, so it needs no Custom API. */
-    const [allTicketRecs, rejectionRecs, outcomeRows] = await Promise.all([
-      loadVendorTicketsViaCustomApi(vid),
-      loadTaskRejectionsViaCustomApi(),
-      loadInviteOutcomesViaCustomApi(vid)   // 2026-10-27 - resolves null on any failure, never rejects
-    ]);
+    let allTicketRecs, rejectionRecs, outcomeRows;
+    const bundle = await loadVendorPerformanceBundle(vid);   // 2026-12-16: one call (or cached) instead of three
+    if(bundle){
+      allTicketRecs = bundle.tickets; rejectionRecs = bundle.rejections; outcomeRows = bundle.inviteRows;
+      if(!outcomeRows) OUTCOMES_FAIL_REASON = bundle.inviteFail;
+    } else {
+      console.warn("[GR-VendorPerf] FALLBACK: getVendorPerformanceData failed ("+VP_BUNDLE_FAIL_REASON+"), using the 3 old APIs (getVendorTickets, getTaskRejections, getMyInviteOutcomes).");
+      [allTicketRecs, rejectionRecs, outcomeRows] = await Promise.all([
+        loadVendorTicketsViaCustomApi(vid),
+        loadTaskRejectionsViaCustomApi(),
+        loadInviteOutcomesViaCustomApi(vid)   // 2026-10-27 - resolves null on any failure, never rejects
+      ]);
+    }
     ALL_OUTCOMES = outcomeRows ? buildInviteOutcomes(outcomeRows, vid) : null;
     // The client-side Assigned_Vendor filter is KEPT even though
     // getVendorTickets already filters server-side. It is one cheap pass over an
