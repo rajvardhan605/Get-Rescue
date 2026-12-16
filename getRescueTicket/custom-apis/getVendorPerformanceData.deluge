@@ -7,18 +7,28 @@ string getVendorPerformanceData(string vendorId)
 
 	   WHO: the vendor is taken from the LOGIN, never trusted from the argument.
 	   zoho.loginuserid (and zoho.loginuser) is matched to a Vendors record by
-	   Email, the same check getMyInviteOutcomes and getVendorPayments use. A
-	   vendorId that is not the logged-in vendor is refused with no data. A login
-	   that matches no vendor is refused. Only the app owner (zoho.adminuserid,
-	   e.g. running it from the builder) may name a vendorId, for testing.
+	   Email, both sides trimmed and lower-cased (case-insensitive). If the email
+	   is on MORE THAN ONE vendor record the call is refused instead of picking
+	   one. A vendorId that is not the logged-in vendor is refused with no data. A
+	   login that matches no vendor is refused. Only when zoho.loginuserid ==
+	   zoho.adminuserid (the app owner, e.g. Execute in the builder) may a
+	   vendorId be named, for testing (ALLOW_ADMIN_TEST).
 
 	   WHAT, all read directly from the forms (no token, no REST, no 1000-row cap):
-	     tickets     - Create_Case assigned to this vendor, added in the last
-	                   DAYS_BACK days (the page shows at most Last Month), newest
-	                   first, at most MAX_TICKETS. Same 23 fields getVendorTickets
-	                   returned, so the page needs no other change.
-	     rejections  - Task_Rejections for this vendor only (RSP_Name, compared
-	                   trimmed and case-blind, as the page did), same window.
+	     tickets     - Create_Case assigned to this vendor, added on or after the
+	                   1st of LAST month 00:00 (the page offers only Today,
+	                   Yesterday, This Month and Last Month), newest first, at most
+	                   MAX_TICKETS (truncated = true if more). Same 23 fields
+	                   getVendorTickets returned, so the page needs no other change.
+	     rejections  - Task_Rejections for this vendor only, same window.
+	                   Task_Rejections has NO vendor lookup or id field (RSID,
+	                   RSP_Name, Task_Rejections, Reason, Rejected_At, Vehicle,
+	                   Vehicle_Issue, Create_Case), so it is matched on RSP_Name
+	                   (trimmed, case-blind, as the page did). If another vendor
+	                   record has the same name, NO rejections are returned
+	                   (rejectionsNote says why) rather than mixing two vendors.
+	                   The page's Rejected count comes from the invites (matched on
+	                   the Vendor lookup id); this list is only its fallback.
 	     invites     - the unchanged reply of thisapp.getMyInviteOutcomes().
 	   NO CUSTOMER DATA: no name, phone, email, address or location.
 	   READ-ONLY: no insert, update or delete.
@@ -26,8 +36,7 @@ string getVendorPerformanceData(string vendorId)
 	   Deluge shapes as elsewhere in this repo: no ternary, containKey, unique
 	   catch names, lookups and date-times null-checked before toString, reply
 	   built as a Map, final return after the try/catch. */
-	DAYS_BACK = 365;
-	MAX_TICKETS = 3000;
+	MAX_TICKETS = 1000;
 	ALLOW_ADMIN_TEST = true;
 	result = Map();
 	emptyList = List();
@@ -39,22 +48,30 @@ string getVendorPerformanceData(string vendorId)
 		loginB = ifnull(zoho.loginuser,"").trim().toLowerCase();
 		adminId = ifnull(zoho.adminuserid,"").trim().toLowerCase();
 		verifiedId = "";
+		emailMatches = 0;
 		if(loginA != "" || loginB != "")
 		{
 			for each vRec in vendors[ID != 0]
 			{
-				if(verifiedId == "")
+				vEmail = ifnull(vRec.Email,"").trim().toLowerCase();
+				if(vEmail != "")
 				{
-					vEmail = ifnull(vRec.Email,"").trim().toLowerCase();
-					if(vEmail != "")
+					if(vEmail == loginA || vEmail == loginB)
 					{
-						if(vEmail == loginA || vEmail == loginB)
-						{
-							verifiedId = vRec.ID.toString();
-						}
+						emailMatches = emailMatches + 1;
+						verifiedId = vRec.ID.toString();
 					}
 				}
 			}
+		}
+		if(emailMatches > 1)
+		{
+			info "getVendorPerformanceData - REFUSED: login " + loginA + " is the email on " + emailMatches + " vendor records";
+			result.put("code","ERROR");
+			result.put("message","This login's email is on more than one vendor record, so nothing was returned. Ask the office to fix the duplicate vendor email.");
+			result.put("tickets",emptyList);
+			result.put("rejections",emptyList);
+			return result.toString();
 		}
 		wanted = "";
 		verifiedBy = "";
@@ -80,7 +97,7 @@ string getVendorPerformanceData(string vendorId)
 			isAdmin = false;
 			if(adminId != "")
 			{
-				if(loginA == adminId || loginB == adminId)
+				if(loginA == adminId)
 				{
 					isAdmin = true;
 				}
@@ -128,7 +145,10 @@ string getVendorPerformanceData(string vendorId)
 			return result.toString();
 		}
 		vendorNameLower = vendorName.toLowerCase();
-		fromDt = zoho.currenttime.subDay(DAYS_BACK);
+		// 1st of last month, 00:00 (app time zone): 1st of this month, minus one day, then its 1st.
+		firstThisMonth = ("01-" + zoho.currentdate.toString("MMM-yyyy") + " 00:00:00").toDateTime();
+		lastMonthDay = firstThisMonth.subHour(24);
+		fromDt = ("01-" + lastMonthDay.toString("MMM-yyyy") + " 00:00:00").toDateTime();
 		/* ---------- 2. this vendor's tickets ---------- */
 		tickets = List();
 		truncated = false;
@@ -176,7 +196,24 @@ string getVendorPerformanceData(string vendorId)
 		}
 		/* ---------- 3. this vendor's Task_Rejections only ---------- */
 		rejections = List();
+		rejectionsNote = "";
+		sameNameCount = 0;
 		if(vendorNameLower != "")
+		{
+			for each nRec in vendors[ID != 0]
+			{
+				nName = ifnull(nRec.vendor_name,"").trim().toLowerCase();
+				if(nName == vendorNameLower)
+				{
+					sameNameCount = sameNameCount + 1;
+				}
+			}
+		}
+		if(sameNameCount > 1)
+		{
+			rejectionsNote = "Another vendor record has the same name (" + vendorName + "), and Task_Rejections has no vendor id, so no rejection-log rows were returned.";
+		}
+		if(vendorNameLower != "" && sameNameCount <= 1)
 		{
 			for each tr in Task_Rejections[Added_Time >= fromDt]
 			{
@@ -218,6 +255,7 @@ string getVendorPerformanceData(string vendorId)
 		result.put("ticketCount",tickets.size());
 		result.put("tickets",tickets);
 		result.put("rejections",rejections);
+		result.put("rejectionsNote",rejectionsNote);
 		result.put("invites",invitesReply);
 	}
 	catch (e)
