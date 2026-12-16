@@ -16947,6 +16947,7 @@ function collectStep(validate){
     }
     else if(f.t==="tel"){ v=formatIndianPhone(el.value); }
     else { v=el.value; }
+    noteUserClearedField(f, state.record[f.n], v);   // 2026-12-16: remember an explicit clear (see SEND_CLEARED_TEXT_FIELDS)
     state.record[f.n]=v;
     if(validate&&isReq(f)){ const empty=(v===""||v==null||(Array.isArray(v)&&!v.length)); if(empty){ ok=false; missing=missing||f.l; } }
     // Added 2026-09-02 (build-plan item #1) — 10-digit check, independent of
@@ -16981,6 +16982,28 @@ function idsFor(field, value){
   return Array.isArray(value) ? value.map(findId) : findId(value);
 }
 const COORD_FIELDS=["Latitude","Longitude","DropLocationLat","DropLocationLong"];
+/* 2026-12-16 (user: "removed the email, clicked Create Case, refreshed - email not updating").
+   buildPayload leaves every blank field OUT of the save on purpose (so an untouched optional
+   field is never wiped), which also meant a field the agent deliberately emptied kept its old
+   value in Zoho. Now: when a plain text-type field HAD a value on this ticket and the agent
+   empties it, collectStep remembers it, and buildPayload sends null for it (the same clear the
+   coordinates already use). Untouched blank fields are still omitted, exactly as before.
+   false = the old behaviour. */
+const SEND_CLEARED_TEXT_FIELDS = true;
+const CLEARABLE_FIELD_TYPES = ["text","email","tel","textarea"];
+function noteUserClearedField(f, before, after){
+  if(!SEND_CLEARED_TEXT_FIELDS || !state.recordId) return;
+  if(CLEARABLE_FIELD_TYPES.indexOf(f.t||"text")<0) return;
+  if(!state.userCleared || state.userCleared.recordId!==state.recordId) state.userCleared={ recordId:state.recordId, fields:{} };
+  const had = String(before==null?"":before).trim()!=="";
+  const now = String(after==null?"":after).trim()!=="";
+  if(had && !now) state.userCleared.fields[f.n]=true;
+  else if(now) delete state.userCleared.fields[f.n];
+}
+function userClearedField(name){
+  return !!(SEND_CLEARED_TEXT_FIELDS && state.recordId && state.userCleared &&
+            state.userCleared.recordId===state.recordId && state.userCleared.fields[name]);
+}
 /* Zoho's real max-digits limit for the coordinate Decimal fields isn't
    confirmed (see README §4) and has been hit even at 17 decimal places live.
    Rather than guess a single fixed cap (wrong for some environments, overly
@@ -17227,6 +17250,7 @@ function buildPayload(step){
       // when the field was already blank (never set) — setting an already-
       // null field to null again is a no-op.
       if(COORD_FIELDS.indexOf(f.n)>=0) p[f.n]=null;
+      else if(userClearedField(f.n)) p[f.n]=null;   // 2026-12-16: the agent emptied this field - send the clear
       return;
     }
     if(f.useId) v=idsFor(f,v);
