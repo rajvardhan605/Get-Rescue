@@ -145,10 +145,10 @@ string getVendorPerformanceData(string vendorId)
 			return result.toString();
 		}
 		vendorNameLower = vendorName.toLowerCase();
-		// 1st of last month, 00:00 (app time zone): 1st of this month, minus one day, then its 1st.
-		firstThisMonth = ("01-" + zoho.currentdate.toString("MMM-yyyy") + " 00:00:00").toDateTime();
-		lastMonthDay = firstThisMonth.subHour(24);
-		fromDt = ("01-" + lastMonthDay.toString("MMM-yyyy") + " 00:00:00").toDateTime();
+		// 1st of last month, 00:00 (app time zone), with built-in date functions (no date-format text).
+		// Added_Time is a date-time field, so the date is converted for the criteria.
+		fromDate = zoho.currentdate.toStartOfMonth().subMonth(1);
+		fromDt = fromDate.toDateTime();
 		/* ---------- 2. this vendor's tickets ---------- */
 		tickets = List();
 		truncated = false;
