@@ -130,6 +130,7 @@ const CUSTOM_API_PUBLIC_KEYS = {
 function quoteLongIds(text){
   return String(text).replace(/("(?:id|ID|recordId)"\s*:\s*)(\d{15,})/g, '$1"$2"');
 }
+const NO_PAYLOAD_API_METHOD = { getIssueOptions: "GET", getVehicleOptions: "POST" };
 async function callCustomApi(apiName, payload){
   const fn=resolve("invokeCustomApi");
   if(!fn){ console.warn("[Get-Rescue SR] no invokeCustomApi method found"); return null; }
@@ -137,8 +138,14 @@ async function callCustomApi(apiName, payload){
      getVehicleOptions POST). A call with a payload is POST only. No payload key at all when empty:
      the SDK rejects an empty payload object ("Improper Configuration..!!"). */
   const hasPayload = !!(payload && Object.keys(payload).length);
+  /* 2026-12-16 (API usage): a refused method still counts as a Custom API call (500/day), so the
+     two option APIs now use only the method they are registered with. Any other no-payload call
+     keeps the old GET-then-POST order. */
+  const knownMethod = hasPayload ? "" : (NO_PAYLOAD_API_METHOD[apiName] || "");
   const attempts = hasPayload
     ? [{ http_method: "POST", content_type: "application/json" }]
+    : knownMethod === "GET" ? [{ http_method: "GET" }]
+    : knownMethod === "POST" ? [{ http_method: "POST", content_type: "application/json" }]
     : [{ http_method: "GET" }, { http_method: "POST", content_type: "application/json" }];
   const publicKey = CUSTOM_API_PUBLIC_KEYS[apiName];
   let lastErr=null;
