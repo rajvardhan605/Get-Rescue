@@ -89,7 +89,7 @@ The single ticket record. Every profile reads/writes through `Agent_Ticket_Repor
 | `Navigate_To_Drop_Link` | Navigate to Drop Link | Multi-line | — | TOW only |
 | `Preferred_Vendor` | Preferred Vendor? | Radio | `Yes`, `No`, default `No` | Yes = show every vendor; No = geofenced (8km RSR / 20km TOW) |
 | `Vendors1` | Vendors | Lookup (Multi) → `Vendors_Report` | — | Saves real `Vendors_Report` record IDs |
-| `Assigned_Vendor` | Assigned Vendor | Lookup → `Vendors_Report` | — | Set by the vendor's own Accept action, not the agent |
+| `Assigned_Vendor` | Assigned Vendor | Text (holds the vendor record id; Zoho rejects a number in criteria, 2026-12-16) | — | Set by the vendor's own Accept action, not the agent |
 | `Vendor_Emails` | Vendor Emails | Single Line | — | Hidden; comma-separated emails of everyone in `Vendors1`, auto-populated on save |
 | `Vendor_Email` | Vendor Email (Assignment) | Single Line | — | Outcome field, shown once someone's accepted |
 | `Assigned_Technician` | Assigned Technician | Dropdown, populated from `Technicians_Report.Technician_Name` | — | Set on a fleet vendor's hand-off |

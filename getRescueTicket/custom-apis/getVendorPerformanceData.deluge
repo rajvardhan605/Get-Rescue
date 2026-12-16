@@ -1,0 +1,234 @@
+string getVendorPerformanceData(string vendorId)
+{
+	/* getVendorPerformanceData - 2026-12-16 (API usage, fix 3). NOT DEPLOYED YET.
+	   One Custom API call for the Vendor Performance page instead of three
+	   (getVendorTickets + getTaskRejections + getMyInviteOutcomes), and no
+	   external calls (those two used a refresh token + REST read each = 4 invokeurls).
+
+	   WHO: the vendor is taken from the LOGIN, never trusted from the argument.
+	   zoho.loginuserid (and zoho.loginuser) is matched to a Vendors record by
+	   Email, the same check getMyInviteOutcomes and getVendorPayments use. A
+	   vendorId that is not the logged-in vendor is refused with no data. A login
+	   that matches no vendor is refused. Only the app owner (zoho.adminuserid,
+	   e.g. running it from the builder) may name a vendorId, for testing.
+
+	   WHAT, all read directly from the forms (no token, no REST, no 1000-row cap):
+	     tickets     - Create_Case assigned to this vendor, added in the last
+	                   DAYS_BACK days (the page shows at most Last Month), newest
+	                   first, at most MAX_TICKETS. Same 23 fields getVendorTickets
+	                   returned, so the page needs no other change.
+	     rejections  - Task_Rejections for this vendor only (RSP_Name, compared
+	                   trimmed and case-blind, as the page did), same window.
+	     invites     - the unchanged reply of thisapp.getMyInviteOutcomes().
+	   NO CUSTOMER DATA: no name, phone, email, address or location.
+	   READ-ONLY: no insert, update or delete.
+
+	   Deluge shapes as elsewhere in this repo: no ternary, containKey, unique
+	   catch names, lookups and date-times null-checked before toString, reply
+	   built as a Map, final return after the try/catch. */
+	DAYS_BACK = 365;
+	MAX_TICKETS = 3000;
+	ALLOW_ADMIN_TEST = true;
+	result = Map();
+	emptyList = List();
+	try
+	{
+		requested = ifnull(vendorId,"").trim();
+		/* ---------- 1. who is calling ---------- */
+		loginA = ifnull(zoho.loginuserid,"").trim().toLowerCase();
+		loginB = ifnull(zoho.loginuser,"").trim().toLowerCase();
+		adminId = ifnull(zoho.adminuserid,"").trim().toLowerCase();
+		verifiedId = "";
+		if(loginA != "" || loginB != "")
+		{
+			for each vRec in vendors[ID != 0]
+			{
+				if(verifiedId == "")
+				{
+					vEmail = ifnull(vRec.Email,"").trim().toLowerCase();
+					if(vEmail != "")
+					{
+						if(vEmail == loginA || vEmail == loginB)
+						{
+							verifiedId = vRec.ID.toString();
+						}
+					}
+				}
+			}
+		}
+		wanted = "";
+		verifiedBy = "";
+		if(verifiedId != "")
+		{
+			if(requested != "")
+			{
+				if(requested != verifiedId)
+				{
+					info "getVendorPerformanceData - REFUSED: login " + loginA + " is vendor " + verifiedId + " but asked for vendor " + requested;
+					result.put("code","ERROR");
+					result.put("message","This login belongs to a different vendor than the one requested, so nothing was returned.");
+					result.put("tickets",emptyList);
+					result.put("rejections",emptyList);
+					return result.toString();
+				}
+			}
+			wanted = verifiedId;
+			verifiedBy = "login";
+		}
+		else
+		{
+			isAdmin = false;
+			if(adminId != "")
+			{
+				if(loginA == adminId || loginB == adminId)
+				{
+					isAdmin = true;
+				}
+			}
+			if(isAdmin == true)
+			{
+				if(ALLOW_ADMIN_TEST == true)
+				{
+					wanted = requested;
+					verifiedBy = "admin-test";
+				}
+			}
+		}
+		if(wanted == "")
+		{
+			info "getVendorPerformanceData - REFUSED: login " + loginA + " / " + loginB + " matches no vendor record (requested " + requested + ")";
+			result.put("code","ERROR");
+			result.put("message","This login is not linked to any vendor record, so nothing can be shown.");
+			result.put("tickets",emptyList);
+			result.put("rejections",emptyList);
+			return result.toString();
+		}
+		wantedLong = 0;
+		try
+		{
+			wantedLong = wanted.toLong();
+		}
+		catch (idEx)
+		{
+			wantedLong = 0;
+		}
+		vendorFound = false;
+		vendorName = "";
+		for each meRec in vendors[ID == wantedLong]
+		{
+			vendorFound = true;
+			vendorName = ifnull(meRec.vendor_name,"").trim();
+		}
+		if(vendorFound == false)
+		{
+			result.put("code","ERROR");
+			result.put("message","No vendor record exists with id " + wanted + ".");
+			result.put("tickets",emptyList);
+			result.put("rejections",emptyList);
+			return result.toString();
+		}
+		vendorNameLower = vendorName.toLowerCase();
+		fromDt = zoho.currenttime.subDay(DAYS_BACK);
+		/* ---------- 2. this vendor's tickets ---------- */
+		tickets = List();
+		truncated = false;
+		// Assigned_Vendor is a TEXT field holding the vendor's record id (Zoho refused a number here).
+		for each caseRec in Create_Case[Assigned_Vendor == wanted && Added_Time >= fromDt] sort by Added_Time desc
+		{
+			if(tickets.size() < MAX_TICKETS)
+			{
+				t = Map();
+				t.put("ID",caseRec.ID.toString());
+				t.put("Assigned_Vendor",wanted);
+				t.put("Case_ID",ifnull(caseRec.Case_ID,"").toString());
+				addedText = "";
+				if(caseRec.Added_Time != null)
+				{
+					addedText = caseRec.Added_Time.toString();
+				}
+				t.put("Added_Time",addedText);
+				t.put("Status",ifnull(caseRec.Status,"").toString());
+				t.put("Closure_Status",ifnull(caseRec.Closure_Status,"").toString());
+				t.put("Issue_Resolved",ifnull(caseRec.Issue_Resolved,"").toString());
+				t.put("Cx_Feedback_Score",ifnull(caseRec.Cx_Feedback_Score,"").toString());
+				t.put("Reach_Time",ifnull(caseRec.Reach_Time,"").toString());
+				t.put("ETA",ifnull(caseRec.ETA,"").toString());
+				t.put("ETA_TOW",ifnull(caseRec.ETA_TOW,"").toString());
+				t.put("Agent_ETA_Override",ifnull(caseRec.Agent_ETA_Override,"").toString());
+				t.put("Agent_ETA_Override_TOW",ifnull(caseRec.Agent_ETA_Override_TOW,"").toString());
+				t.put("Service_Acceptance",ifnull(caseRec.Service_Acceptance,"").toString());
+				t.put("Service_Acceptance_For_Tow",ifnull(caseRec.Service_Acceptance_For_Tow,"").toString());
+				t.put("RSP_Closure_Time",ifnull(caseRec.RSP_Closure_Time,"").toString());
+				t.put("Agent_Closure_Time",ifnull(caseRec.Agent_Closure_Time,"").toString());
+				t.put("RSP_Completion_Time",ifnull(caseRec.RSP_Completion_Time,"").toString());
+				t.put("Cancellation_Time",ifnull(caseRec.Cancellation_Time,"").toString());
+				t.put("Settlement_Status",ifnull(caseRec.Settlement_Status,"").toString());
+				t.put("Vendor_Payment_Status",ifnull(caseRec.Vendor_Payment_Status,"").toString());
+				t.put("Vendor_Balance_Before_TDS",ifnull(caseRec.Vendor_Balance_Before_TDS,"").toString());
+				t.put("Vendor_Amount_Paid",ifnull(caseRec.Vendor_Amount_Paid,"").toString());
+				t.put("TDS_Amount",ifnull(caseRec.TDS_Amount,"").toString());
+				tickets.add(t);
+			}
+			else
+			{
+				truncated = true;
+			}
+		}
+		/* ---------- 3. this vendor's Task_Rejections only ---------- */
+		rejections = List();
+		if(vendorNameLower != "")
+		{
+			for each tr in Task_Rejections[Added_Time >= fromDt]
+			{
+				trName = ifnull(tr.RSP_Name,"").trim();
+				if(trName.toLowerCase() == vendorNameLower)
+				{
+					rj = Map();
+					rj.put("id",tr.ID.toString());
+					rj.put("RSP_Name",trName);
+					rjAt = "";
+					if(tr.Rejected_At != null)
+					{
+						rjAt = tr.Rejected_At.toString();
+					}
+					rj.put("Rejected_At",rjAt);
+					rejections.add(rj);
+				}
+			}
+		}
+		/* ---------- 4. invite outcomes, unchanged ---------- */
+		invitesReply = Map();
+		try
+		{
+			invText = thisapp.getMyInviteOutcomes(wanted);
+			invitesReply = invText.toMap();
+		}
+		catch (invEx)
+		{
+			invitesReply.put("code","ERROR");
+			invitesReply.put("message","getMyInviteOutcomes failed: " + invEx.toString());
+			invitesReply.put("rows",emptyList);
+		}
+		info "getVendorPerformanceData - vendor " + wanted + " (" + vendorName + ", by " + verifiedBy + "): " + tickets.size() + " ticket(s) since " + fromDt.toString() + " (truncated " + truncated.toString() + "), " + rejections.size() + " rejection(s), invites code " + ifnull(invitesReply.get("code"),"").toString();
+		result.put("code","SUCCESS");
+		result.put("verifiedBy",verifiedBy);
+		result.put("vendorId",wanted);
+		result.put("since",fromDt.toString());
+		result.put("truncated",truncated);
+		result.put("ticketCount",tickets.size());
+		result.put("tickets",tickets);
+		result.put("rejections",rejections);
+		result.put("invites",invitesReply);
+	}
+	catch (e)
+	{
+		info "getVendorPerformanceData threw: " + e.toString();
+		errMap = Map();
+		errMap.put("code","ERROR");
+		errMap.put("message","getVendorPerformanceData threw an exception: " + e.toString());
+		errMap.put("tickets",emptyList);
+		errMap.put("rejections",emptyList);
+		return errMap.toString();
+	}
+	return result.toString();
+}
