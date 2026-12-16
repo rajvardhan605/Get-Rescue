@@ -12531,48 +12531,56 @@ async function placeVoiceCallbackFromTicket(phoneNumber){
     toast("Call request failed — check console","err");
   }
 }
-async function checkVoiceCallbackStatusFromTicket(callbackId, logId, ticketId){
-  const fn=resolve("invokeCustomApi");
-  if(!fn || !callbackId) return;
-  const config = {
-    api_name: "getCallbackStatus",
-    workspace_name: "getrescued",
-    http_method: "POST",
-    content_type: "application/json",
-    payload: { callbackId: callbackId }
-  };
+/* 2026-12-16 (API usage): this used to call the getCallbackStatus Custom API with only the call
+   id. That API is Ozonetel's after-call push (it needs the full call data): from here it cost a
+   Custom API call, returned nothing useful and could add a stray Call_Log row. Ozonetel's result is
+   already written to Call_Log, so this READS Call_Log_Report by UCID (free SDK read). Same as
+   callCenter's checkVoiceCallbackStatus. */
+const CALL_RESULT_PENDING_TICKET = ["", "PLACED", "RINGING", "INCOMING"];   // statuses written before Ozonetel reports back
+async function readCallResultFromCallLog(callbackId){
+  const fn=resolve("getRecords");
+  if(!fn) return {ok:false, message:"Can't check status — Zoho data service unavailable"};
+  if(!callbackId) return {ok:false, message:"No call ID to check"};
+  const ucid = String(callbackId).replace(/"/g, "");
   try{
-    const res=await fn(config);
-    let data=res;
-    if(data && typeof data.result==="string"){
-      try{ data=JSON.parse(data.result); }
-      catch(e){ console.warn("[Get-Rescue] checkVoiceCallbackStatusFromTicket: response.result wasn't valid JSON", e); return; }
+    const r = await fn({ app_name:CONFIG.appName, report_name:CONFIG.callLogReport,
+                         criteria:'UCID == "' + ucid + '"', field_config:"all", max_records:200 });
+    const rows = (r && r.code===3000 && Array.isArray(r.data)) ? r.data : [];
+    if(!rows.length && !(r && (r.code===3000 || r.code===3100))){
+      return {ok:false, message:"Could not read Call Log — " + ((r&&r.message)||"check the Call_Log_Report permission")};
     }
-    if(!data || data.code!=="SUCCESS"){
-      console.warn("[Get-Rescue] checkVoiceCallbackStatusFromTicket: status check failed — code:", data && data.code, "message:", data && data.message, "| full response:", res);
-      return;
-    }
-    const status = data.status||"";
-    const outcome = data.call_result || data.disconnect_reason || "";
-    const duration = data.call_duration||"";
-    console.log("[Get-Rescue] checkVoiceCallbackStatusFromTicket — status:", status, "| outcome:", outcome, "| duration:", duration, "| full response:", data);
-    toast("Call status: "+(status||"unknown")+(outcome?(" — "+outcome):""), "ok");
-    // Update the SAME Call_Log row this call created, rather than adding a
-    // second one — the history should read as one line per call. Best-effort:
-    // a failed update leaves the row at "Placed", which is still true.
-    if(logId){
-      apiUpdateReport(CONFIG.callLogReport, logId, {
-        Call_Status: status||"", Call_Duration: duration||"", Call_Outcome: outcome||""
-      }).then(function(){
-        // Refresh the cache so the Closure page's own panel reflects this
-        // without needing the ticket reopened.
-        if(ticketId) loadCallLogsForTicket(ticketId).then(function(){ rerenderCurrentView(); });
-      }).catch(function(e){
-        console.warn("[Get-Rescue] could not update Call_Log "+logId+" with the call outcome (non-blocking):", e);
-      });
-    }
+    const done = rows.filter(function(x){ return CALL_RESULT_PENDING_TICKET.indexOf(String(x.Call_Status||"").trim().toUpperCase()) < 0; });
+    if(!done.length) return {ok:false, message:"No call result yet — Ozonetel sends it after the call ends. Try Refresh in a minute."};
+    done.sort(function(a,b){ return String(b.ID).localeCompare(String(a.ID), undefined, {numeric:true}); });
+    const row = done[0];
+    return { ok:true, status: row.Call_Status||"", duration: row.Call_Duration||"", outcome: row.Call_Outcome||"", rowId: String(row.ID||""), raw: row };
   }catch(e){
-    console.warn("[Get-Rescue] checkVoiceCallbackStatusFromTicket: invokeCustomApi failed", e);
+    return {ok:false, message:"Status check failed — " + ((e && e.message) || "could not read Call Log")};
+  }
+}
+async function checkVoiceCallbackStatusFromTicket(callbackId, logId, ticketId){
+  if(!callbackId) return;
+  const res = await readCallResultFromCallLog(callbackId);
+  if(!res.ok){
+    // Usual case 4 s after placing: the call is still going. Not an error, so no red toast.
+    console.log("[Get-Rescue] checkVoiceCallbackStatusFromTicket:", res.message);
+    return;
+  }
+  const status=res.status, outcome=res.outcome, duration=res.duration;
+  console.log("[Get-Rescue] checkVoiceCallbackStatusFromTicket — status:", status, "| outcome:", outcome, "| duration:", duration, "| Call_Log row:", res.rowId);
+  toast("Call status: "+(status||"unknown")+(outcome?(" — "+outcome):""), "ok");
+  // Copy the result onto the row this call created (one line per call in the history), unless the
+  // result already IS that row. Best-effort: a failed update leaves the row at "Placed".
+  if(logId && String(res.rowId)!==String(logId)){
+    apiUpdateReport(CONFIG.callLogReport, logId, {
+      Call_Status: status||"", Call_Duration: duration||"", Call_Outcome: outcome||""
+    }).then(function(){
+      if(ticketId) loadCallLogsForTicket(ticketId).then(function(){ rerenderCurrentView(); });
+    }).catch(function(e){
+      console.warn("[Get-Rescue] could not update Call_Log "+logId+" with the call outcome (non-blocking):", e);
+    });
+  } else if(ticketId){
+    loadCallLogsForTicket(ticketId).then(function(){ rerenderCurrentView(); });
   }
 }
 // onDemandInvoicing() (2026-08-25, user request) — same invokeCustomApi()
