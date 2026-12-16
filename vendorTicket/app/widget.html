@@ -1644,12 +1644,20 @@ async function loadVehicleNamesViaCustomApi(){
      The confirmed shape is first. The rest are kept as fallbacks so a later
      re-registration cannot silently break this again, and the one that
      succeeds is logged and shown in the on-screen diagnostic. */
+  /* 2026-12-16 (API usage): every refused shape still counts as a Custom API call
+     (500/day). Only the confirmed GET+key shape is tried now. Set
+     GET_VEHICLE_NAMES_TRY_ALL_SHAPES = true to bring the three fallbacks back. */
+  const GET_VEHICLE_NAMES_TRY_ALL_SHAPES=false;
   const shapes=[
-    { http_method:"GET", public_key:GET_VEHICLE_NAMES_KEY },
-    { http_method:"GET" },
-    { http_method:"POST", content_type:"application/json", public_key:GET_VEHICLE_NAMES_KEY },
-    { http_method:"POST", content_type:"application/json" }
+    { http_method:"GET", public_key:GET_VEHICLE_NAMES_KEY }
   ];
+  if(GET_VEHICLE_NAMES_TRY_ALL_SHAPES){
+    shapes.push(
+      { http_method:"GET" },
+      { http_method:"POST", content_type:"application/json", public_key:GET_VEHICLE_NAMES_KEY },
+      { http_method:"POST", content_type:"application/json" }
+    );
+  }
   const why=function(e){
     if(!e) return "no response";
     if(typeof e==="string") return e;
