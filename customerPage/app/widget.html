@@ -452,30 +452,66 @@ function renderBookingOrRemainingPayment(info, isRemaining){
 // API every 8s and reacts the moment `paid` flips to true — works
 // regardless of whether Zoho Books ever adds a redirect capability, and
 // needs no new backend endpoint.
+/* 2026-12-16 (API-usage optimisation): each check is one Custom API call
+   (500/day for the whole account), and the old loop checked every 8 s for up
+   to 90 times from the moment the page opened. Now: checks at 10 s, 20 s, 30 s
+   and then every 30 s, at most PAYMENT_POLL_MAX_CHECKS times; no checks while
+   the page is hidden (the customer is on the Zoho Pay tab); one immediate check
+   when they come back to this page; stops as soon as the ticket shows paid.
+   paymentWebhook marks the ticket paid on the server, so fewer checks are
+   enough. Reopening the link still shows the paid state on load, as before. */
+const PAYMENT_POLL_DELAYS_MS = [10000, 20000, 30000];   // then the last value repeats
+const PAYMENT_POLL_MAX_CHECKS = 12;
+let paymentPollVisibilityHook = null;
+function stopPaymentPoll(){
+  if(paymentPollHandle){ clearTimeout(paymentPollHandle); paymentPollHandle = null; }
+  if(paymentPollVisibilityHook){ document.removeEventListener("visibilitychange", paymentPollVisibilityHook); paymentPollVisibilityHook = null; }
+}
+function pageIsHidden(){
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
+}
 function pollForPaymentAndAdvance(isRemaining){
-  if(paymentPollHandle){ clearInterval(paymentPollHandle); paymentPollHandle = null; }
+  stopPaymentPoll();
   const mode = MODE;
-  let attempts = 0;
-  const MAX_ATTEMPTS = 90; // ~12 minutes at 8s/tick, then give up quietly —
-  // the customer can simply reopen the same link later; boot()'s normal
-  // "already paid" rendering picks it up on the next load regardless.
+  let checks = 0, done = false, busy = false;
   console.error("[Get-Rescue Customer] STEP: pollForPaymentAndAdvance — started, isRemaining:", isRemaining, "| mode:", mode);
-  paymentPollHandle = setInterval(async function(){
-    attempts++;
-    if(attempts > MAX_ATTEMPTS){
-      console.error("[Get-Rescue Customer] STEP: pollForPaymentAndAdvance — giving up after", MAX_ATTEMPTS, "attempts, still not paid");
-      clearInterval(paymentPollHandle); paymentPollHandle = null;
+  const nextDelay = function(){ return PAYMENT_POLL_DELAYS_MS[Math.min(checks, PAYMENT_POLL_DELAYS_MS.length-1)]; };
+  const schedule = function(){
+    if(done || checks >= PAYMENT_POLL_MAX_CHECKS || pageIsHidden()) return;   // hidden: the visibility hook resumes it
+    paymentPollHandle = setTimeout(check, nextDelay());
+  };
+  const check = async function(){
+    paymentPollHandle = null;
+    if(done || busy) return;
+    if(pageIsHidden()) return;
+    if(checks >= PAYMENT_POLL_MAX_CHECKS){
+      console.error("[Get-Rescue Customer] STEP: pollForPaymentAndAdvance — stopped after", PAYMENT_POLL_MAX_CHECKS, "checks, still not paid (reopening the link shows the latest state)");
+      stopPaymentPoll(); return;
+    }
+    checks++; busy = true;
+    let res = null;
+    try{ res = await callCustomApi("getCustomerTicketInfo", { recordId: RECORD_ID, mode: mode }); }
+    catch(e){ res = null; }   // network hiccup — counts as a check, the next one is scheduled as normal
+    busy = false;
+    console.error("[Get-Rescue Customer] STEP: pollForPaymentAndAdvance — check", checks, "of", PAYMENT_POLL_MAX_CHECKS, "| paid:", res && res.paid);
+    if(res && res.code==="SUCCESS" && res.paid){
+      done = true; stopPaymentPoll();
+      advanceAfterPayment(isRemaining);
       return;
     }
-    let res;
-    try{ res = await callCustomApi("getCustomerTicketInfo", { recordId: RECORD_ID, mode: mode }); }
-    catch(e){ return; } // network hiccup — just try again next tick
-    console.error("[Get-Rescue Customer] STEP: pollForPaymentAndAdvance — tick", attempts, "| paid:", res && res.paid);
-    if(res && res.code==="SUCCESS" && res.paid){
-      clearInterval(paymentPollHandle); paymentPollHandle = null;
-      advanceAfterPayment(isRemaining);
+    if(checks >= PAYMENT_POLL_MAX_CHECKS){
+      console.error("[Get-Rescue Customer] STEP: pollForPaymentAndAdvance — stopped after", PAYMENT_POLL_MAX_CHECKS, "checks, still not paid (reopening the link shows the latest state)");
+      stopPaymentPoll(); return;
     }
-  }, 8000);
+    schedule();
+  };
+  paymentPollVisibilityHook = function(){
+    if(done) return;
+    if(pageIsHidden()){ if(paymentPollHandle){ clearTimeout(paymentPollHandle); paymentPollHandle = null; } return; }
+    if(!paymentPollHandle && !busy) check();   // back on this page (usually right after paying): check now
+  };
+  if(typeof document !== "undefined" && document.addEventListener) document.addEventListener("visibilitychange", paymentPollVisibilityHook);
+  schedule();
 }
 
 // Booking Fee's natural next step is sharing the breakdown (pickup)
