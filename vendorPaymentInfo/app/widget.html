@@ -535,8 +535,20 @@ function onResultsClick(e){
 function showError(msg){ $("results").innerHTML = '<div class="state-err">'+esc(msg)+'</div>'; }
 
 /* ------------------------------ search ------------------------------ */
-/* Asks the server fresh every time, so a payment recorded while this page is
-   open appears without reloading. */
+/* 2026-12-16 (API usage): the date filter runs here in the page (render), and the server
+   always returns the whole list, so a search inside PAYMENTS_RELOAD_MS reuses the last load
+   instead of another Custom API call. After that it asks the server again, so a payment
+   recorded while this page is open still appears (at most 5 minutes late; reopening the
+   page always loads fresh). 0 = ask the server on every search, as before. */
+const PAYMENTS_RELOAD_MS = 5*60*1000;
+let PAYMENTS_LOADED_AT = 0;
+let PAYMENTS_DATA = null;
+async function loadMyPaymentsCached(){
+  if(PAYMENTS_DATA && PAYMENTS_RELOAD_MS > 0 && (Date.now() - PAYMENTS_LOADED_AT) < PAYMENTS_RELOAD_MS) return PAYMENTS_DATA;
+  const data = await loadMyPayments();   // throws on failure, so a failed load is never kept
+  PAYMENTS_DATA = data; PAYMENTS_LOADED_AT = Date.now();
+  return data;
+}
 async function search(){
   const fromV = $("fromDate").value, toV = $("toDate").value;
   if(!fromV || !toV){ showError("Pick both dates."); return; }
@@ -544,7 +556,7 @@ async function search(){
   if(fromD.getTime() > toD.getTime()){ showError("The From date is after the To date."); return; }
   $("results").innerHTML = '<div class="center-state"><div class="spin"></div></div>';
   try{
-    const data = await loadMyPayments();
+    const data = await loadMyPaymentsCached();
     VENDOR = data.vendor || null;
     CASES = data.tickets;
     if(VENDOR){
